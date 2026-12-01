@@ -10,13 +10,10 @@
 		6D3000112D05349300BE4446 /* StreamProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D3000012D05349300BE4446 /* StreamProtocol.swift */; };
 		6D3000122D05349300BE4446 /* FrameEncoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D3000022D05349300BE4446 /* FrameEncoder.swift */; };
 		6D3000132D05349300BE4446 /* StreamTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D3000032D05349300BE4446 /* StreamTransport.swift */; };
-		AE2C81C927396765001BDCC7 /* View+Extensions.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE2C81C827396765001BDCC7 /* View+Extensions.swift */; };
 		AE5D416F2756041300B2513E /* MetalEnvironment.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE5D416E2756041300B2513E /* MetalEnvironment.swift */; };
-		AE8A362E27313F9C000B43A7 /* MetalContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AEAC8EBA272914AA001CC1D5 /* MetalContentView.swift */; };
 		AE921D2A270D7B02000E95C6 /* iLiDARAPP.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE921D29270D7B02000E95C6 /* iLiDARAPP.swift */; };
 		AE921D2C270D7B02000E95C6 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE921D2B270D7B02000E95C6 /* ContentView.swift */; };
 		AE921D2E270D7B04000E95C6 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AE921D2D270D7B04000E95C6 /* Assets.xcassets */; };
-		AE921D31270D7B04000E95C6 /* Preview Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AE921D30270D7B04000E95C6 /* Preview Assets.xcassets */; };
 		AE9AD789270ECC86001218B2 /* shaders.metal in Sources */ = {isa = PBXBuildFile; fileRef = AE9AD788270ECC86001218B2 /* shaders.metal */; };
 		AE9AD78D270ECD01001218B2 /* CameraController.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE9AD78C270ECD01001218B2 /* CameraController.swift */; };
 		AEAC8EBD27291512001CC1D5 /* CVPixelBuffer+Extension.swift in Sources */ = {isa = PBXBuildFile; fileRef = AEAC8EBC27291512001CC1D5 /* CVPixelBuffer+Extension.swift */; };
@@ -30,17 +27,14 @@
 		6D3000022D05349300BE4446 /* FrameEncoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FrameEncoder.swift; sourceTree = "<group>"; };
 		6D3000032D05349300BE4446 /* StreamTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamTransport.swift; sourceTree = "<group>"; };
 		9ED80CBFEB14F0F0F5121BC6 /* SampleCode.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = SampleCode.xcconfig; path = Configuration/SampleCode.xcconfig; sourceTree = "<group>"; };
-		AE2C81C827396765001BDCC7 /* View+Extensions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "View+Extensions.swift"; sourceTree = "<group>"; };
 		AE5D416E2756041300B2513E /* MetalEnvironment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetalEnvironment.swift; sourceTree = "<group>"; };
 		AE7889AD271DB86E00B0383F /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		AE921D26270D7B02000E95C6 /* iLiDAR.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = iLiDAR.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		AE921D29270D7B02000E95C6 /* iLiDARAPP.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iLiDARAPP.swift; sourceTree = "<group>"; };
 		AE921D2B270D7B02000E95C6 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		AE921D2D270D7B04000E95C6 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
-		AE921D30270D7B04000E95C6 /* Preview Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = "Preview Assets.xcassets"; sourceTree = "<group>"; };
 		AE9AD788270ECC86001218B2 /* shaders.metal */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.metal; path = shaders.metal; sourceTree = "<group>"; };
 		AE9AD78C270ECD01001218B2 /* CameraController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraController.swift; sourceTree = "<group>"; };
-		AEAC8EBA272914AA001CC1D5 /* MetalContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetalContentView.swift; sourceTree = "<group>"; };
 		AEAC8EBC27291512001CC1D5 /* CVPixelBuffer+Extension.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "CVPixelBuffer+Extension.swift"; sourceTree = "<group>"; };
 		AED300A4271D6D18008F6007 /* CameraManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraManager.swift; sourceTree = "<group>"; };
 		AEE83E8F2743EFE800790BF9 /* DepthOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DepthOverlay.swift; sourceTree = "<group>"; };
@@ -97,17 +91,8 @@
 				AE921D29270D7B02000E95C6 /* iLiDARAPP.swift */,
 				AE921D2D270D7B04000E95C6 /* Assets.xcassets */,
 				AE7889AD271DB86E00B0383F /* Info.plist */,
-				AE921D2F270D7B04000E95C6 /* Preview Content */,
 			);
 			path = iLiDAR;
-			sourceTree = "<group>";
-		};
-		AE921D2F270D7B04000E95C6 /* Preview Content */ = {
-			isa = PBXGroup;
-			children = (
-				AE921D30270D7B04000E95C6 /* Preview Assets.xcassets */,
-			);
-			path = "Preview Content";
 			sourceTree = "<group>";
 		};
 		AEC8871A272EAFF200ED6FCC /* Metal */ = {
@@ -115,7 +100,6 @@
 			children = (
 				C444DFC127C4306D000D8883 /* Shaders */,
 				AE5D416E2756041300B2513E /* MetalEnvironment.swift */,
-				AEAC8EBA272914AA001CC1D5 /* MetalContentView.swift */,
 			);
 			path = Metal;
 			sourceTree = "<group>";
@@ -125,7 +109,6 @@
 			children = (
 				AE921D2B270D7B02000E95C6 /* ContentView.swift */,
 				AEE83E8F2743EFE800790BF9 /* DepthOverlay.swift */,
-				AE2C81C827396765001BDCC7 /* View+Extensions.swift */,
 				AEC8871A272EAFF200ED6FCC /* Metal */,
 			);
 			path = Views;
@@ -224,7 +207,6 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				AE921D31270D7B04000E95C6 /* Preview Assets.xcassets in Resources */,
 				AE921D2E270D7B04000E95C6 /* Assets.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -243,9 +225,7 @@
 				AE9AD78D270ECD01001218B2 /* CameraController.swift in Sources */,
 				AE9AD789270ECC86001218B2 /* shaders.metal in Sources */,
 				AE5D416F2756041300B2513E /* MetalEnvironment.swift in Sources */,
-				AE8A362E27313F9C000B43A7 /* MetalContentView.swift in Sources */,
 				AEE83E902743EFE900790BF9 /* DepthOverlay.swift in Sources */,
-				AE2C81C927396765001BDCC7 /* View+Extensions.swift in Sources */,
 				AE921D2C270D7B02000E95C6 /* ContentView.swift in Sources */,
 				AED300A5271D6D18008F6007 /* CameraManager.swift in Sources */,
 				AE921D2A270D7B02000E95C6 /* iLiDARAPP.swift in Sources */,
@@ -383,9 +363,7 @@
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 3;
-				DEVELOPMENT_ASSET_PATHS = "\"iLiDAR/Preview Content\"";
 				DEVELOPMENT_TEAM = XV7S59RY7F;
-				ENABLE_PREVIEWS = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = iLiDAR/Info.plist;
@@ -426,9 +404,7 @@
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 3;
-				DEVELOPMENT_ASSET_PATHS = "\"iLiDAR/Preview Content\"";
 				DEVELOPMENT_TEAM = XV7S59RY7F;
-				ENABLE_PREVIEWS = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = iLiDAR/Info.plist;

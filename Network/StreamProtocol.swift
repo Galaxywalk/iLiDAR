@@ -11,7 +11,6 @@ enum StreamProtocol {
     enum MessageType: UInt8 {
         case sessionInfo = 0x01
         case rgbdFrame = 0x02
-        case heartbeat = 0x03
     }
 
     struct FrameFlags: OptionSet {

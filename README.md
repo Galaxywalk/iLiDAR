@@ -26,6 +26,10 @@
 
 ### 2. Install the Python SDK
 ```bash
+# Recommended: includes OpenCV for low-latency `--preview`
+pip install -e ".[viz]"
+
+# Or minimal headless SDK only:
 pip install -e .
 ```
 
@@ -34,10 +38,10 @@ pip install -e .
 ```python
 import ilidar
 
-# Automatically checks USB (127.0.0.1:5678) first, then discovers iPhone via Bonjour on Wi-Fi
+# Discovers iPhone via Bonjour on Wi-Fi first, then falls back to USB (127.0.0.1:5678)
 with ilidar.stream() as stream:
     for frame in stream:
-        rgb = frame.rgb              # (1440, 1920, 3) uint8
+        rgb = frame.rgb              # (720, 960, 3) uint8 by default
         depth = frame.depth          # (240, 320) float32 in meters
         K_rgb = frame.K_rgb          # (3, 3) float32 intrinsics aligned to rgb
         K_depth = frame.K_depth      # (3, 3) float32 intrinsics aligned to depth
@@ -45,18 +49,18 @@ with ilidar.stream() as stream:
         print(f"Frame {frame.frame_id} @ {frame.timestamp:.3f}s -> {len(pts)} 3D points")
 ```
 
-### 4. CLI Usage (USB, Wi-Fi, Recording & Replay)
+### 4. CLI Usage (USB, Wi-Fi, Preview, Recording & Replay)
 
 ```bash
-# Option A: Ultra-low-latency wired USB streaming (requires libimobiledevice `iproxy`)
-iproxy 5678 5678 &
-ilidar connect --usb --record ./recordings/run_01
+# Option A: Auto-discover iPhone over Wi-Fi (or pass explicit IP: `ilidar connect 192.168.1.42 --preview`)
+ilidar connect --preview
 
-# Option B: Auto-discover iPhone over Wi-Fi (or pass explicit IP: `ilidar connect 192.168.1.42`)
-ilidar connect
+# Option B: Ultra-low-latency wired USB streaming (requires libimobiledevice `iproxy`)
+iproxy 5678 5678 &
+ilidar connect --usb --preview --record ./recordings/run_01
 
 # Option C: Run PC as server (select "Connect to PC" in the iPhone app)
-ilidar listen --port 5678 --record ./recordings/run_01
+ilidar listen --port 5678 --preview --record ./recordings/run_01
 
 # Replay and inspect a recorded session offline
 ilidar replay ./recordings/run_01
@@ -76,6 +80,6 @@ All multi-byte integers and floats in headers are **big-endian**:
 
 | Section | Size | Layout |
 | :--- | :--- | :--- |
-| **Envelope** | `16 B` | `magic="ILDR"` (`4B`), `version=2` (`u8`), `msg_type` (`u8`: `1`=Session JSON, `2`=RGBD Frame, `3`=Heartbeat), `flags` (`u16`: bit0=`DEPTH_LZ4`, bit1=`DEPTH_SMOOTHED`), `header_len` (`u32`), `payload_len` (`u32`) |
+| **Envelope** | `16 B` | `magic="ILDR"` (`4B`), `version=2` (`u8`), `msg_type` (`u8`: `1`=Session JSON, `2`=RGBD Frame), `flags` (`u16`: bit0=`DEPTH_LZ4`, bit1=`DEPTH_SMOOTHED`), `header_len` (`u32`), `payload_len` (`u32`) |
 | **RGBD Header** | `64 B` | `frame_id` (`u64`), `timestamp_ns` (`u64`), `rgb_w, rgb_h, depth_w, depth_h` (`4×u16`), `K_rgb` (`4×f32`: `fx, fy, cx, cy`), `K_depth` (`4×f32`: `fx, fy, cx, cy`), `rgb_size` (`u32`), `depth_size` (`u32`) |
-| **RGBD Payload** | Variable | `rgb_jpeg` (`rgb_size` bytes) + `depth` (`depth_size` bytes: little-endian `float16` meters, raw or raw-LZ4 block) |
+| **RGBD Payload** | Variable | `rgb_jpeg` (`rgb_size` bytes) + `depth` (`depth_size` bytes: little-endian `float16` meters, raw or lossless Delta+Shuffle+LZ4 block) |

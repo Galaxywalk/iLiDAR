@@ -1,7 +1,5 @@
-import AVFoundation
 import Combine
 import Foundation
-import SwiftUI
 
 final class CameraManager: ObservableObject, CaptureDataReceiver {
     let capturedData = CameraCapturedData()
@@ -97,8 +95,6 @@ final class CameraManager: ObservableObject, CaptureDataReceiver {
             self.capturedData.depth = capturedData.depth
             self.capturedData.colorY = capturedData.colorY
             self.capturedData.colorCbCr = capturedData.colorCbCr
-            self.capturedData.cameraIntrinsics = capturedData.cameraIntrinsics
-            self.capturedData.cameraReferenceDimensions = capturedData.cameraReferenceDimensions
             if !self.dataAvailable {
                 self.dataAvailable = true
             }

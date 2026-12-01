@@ -19,7 +19,6 @@ from ilidar.protocol import (
     RGBDFrame,
     SessionInfo,
     StreamUnpacker,
-    encode_heartbeat,
     encode_rgbd_frame,
     encode_session_info,
 )
@@ -52,27 +51,22 @@ def test_protocol_roundtrip_and_fragmentation(
     k_rgb = (1420.0, 1420.0, 960.0, 720.0)
     k_depth = (236.6667, 236.6667, 160.0, 120.0)
 
-    stream_bytes = (
-        encode_session_info("iPhone 15 Pro", "20261201_120000")
-        + encode_heartbeat()
-        + encode_rgbd_frame(
-            frame_id=42,
-            timestamp_ns=123_456_789_000,
-            rgb_jpeg=rgb_jpeg,
-            rgb_size_wh=rgb_wh,
-            depth_f16=depth_f16,
-            k_rgb=k_rgb,
-            k_depth=k_depth,
-            use_lz4=use_lz4,
-            depth_smoothed=True,
-        )
+    stream_bytes = encode_session_info("iPhone 15 Pro", "20261201_120000") + encode_rgbd_frame(
+        frame_id=42,
+        timestamp_ns=123_456_789_000,
+        rgb_jpeg=rgb_jpeg,
+        rgb_size_wh=rgb_wh,
+        depth_f16=depth_f16,
+        k_rgb=k_rgb,
+        k_depth=k_depth,
+        use_lz4=use_lz4,
+        depth_smoothed=True,
     )
 
     if use_lz4:
         # Delta + Byte-Shuffle + LZ4 shrinks 150 KB real LiDAR depth down to ~55 KB
         depth_payload_len = len(stream_bytes) - (
             len(encode_session_info("iPhone 15 Pro", "20261201_120000"))
-            + len(encode_heartbeat())
             + 16
             + 64
             + len(rgb_jpeg)

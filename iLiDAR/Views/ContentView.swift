@@ -1,3 +1,4 @@
+import Metal
 import SwiftUI
 import UIKit
 
@@ -66,10 +67,7 @@ private struct MainStreamView: View {
             }
         } else if manager.dataAvailable {
             DepthOverlay(manager: manager, maxDepth: $maxDepth, minDepth: $minDepth)
-                .aspectRatio(
-                    calcAspect(orientation: viewOrientation, texture: manager.capturedData.depth),
-                    contentMode: .fit
-                )
+                .aspectRatio(portraitAspectRatio(for: manager.capturedData.depth), contentMode: .fit)
                 .clipped()
         } else {
             VStack(spacing: 12) {
@@ -185,6 +183,11 @@ private struct MainStreamView: View {
         .padding(.vertical, 12)
         .background(Color(.secondarySystemBackground).opacity(0.95))
     }
+
+    private func portraitAspectRatio(for texture: MTLTexture?) -> CGFloat {
+        guard let texture, texture.width > 0 else { return 0.75 }
+        return CGFloat(texture.height) / CGFloat(texture.width)
+    }
 }
 
 private struct ControlPill: View {
@@ -222,7 +225,6 @@ private struct SettingsSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var portText: String = ""
-    @State private var serverNameText: String = ""
     @State private var showingAddServer: Bool = false
 
     var body: some View {

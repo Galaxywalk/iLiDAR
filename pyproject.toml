@@ -22,10 +22,8 @@ viz = [
     "matplotlib>=3.6.0",
 ]
 dev = [
-    "matplotlib>=3.6.0",
     "pytest>=7.0.0",
     "ruff>=0.4.0",
-    "scipy>=1.9.0",
 ]
 
 [project.scripts]

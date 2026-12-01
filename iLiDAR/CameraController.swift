@@ -15,21 +15,15 @@ final class CameraCapturedData {
     var depth: MTLTexture?
     var colorY: MTLTexture?
     var colorCbCr: MTLTexture?
-    var cameraIntrinsics: matrix_float3x3
-    var cameraReferenceDimensions: CGSize
 
     init(
         depth: MTLTexture? = nil,
         colorY: MTLTexture? = nil,
-        colorCbCr: MTLTexture? = nil,
-        cameraIntrinsics: matrix_float3x3 = matrix_float3x3(),
-        cameraReferenceDimensions: CGSize = .zero
+        colorCbCr: MTLTexture? = nil
     ) {
         self.depth = depth
         self.colorY = colorY
         self.colorCbCr = colorCbCr
-        self.cameraIntrinsics = cameraIntrinsics
-        self.cameraReferenceDimensions = cameraReferenceDimensions
     }
 }
 
@@ -166,9 +160,7 @@ final class CameraController: NSObject {
             let captured = CameraCapturedData(
                 depth: depthBuffer.texture(withFormat: .r16Float, planeIndex: 0, addToCache: cache),
                 colorY: colorBuffer.texture(withFormat: .r8Unorm, planeIndex: 0, addToCache: cache),
-                colorCbCr: colorBuffer.texture(withFormat: .rg8Unorm, planeIndex: 1, addToCache: cache),
-                cameraIntrinsics: intrinsics,
-                cameraReferenceDimensions: referenceDimensions
+                colorCbCr: colorBuffer.texture(withFormat: .rg8Unorm, planeIndex: 1, addToCache: cache)
             )
             delegate?.onNewData(capturedData: captured)
         }

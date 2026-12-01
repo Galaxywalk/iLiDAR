@@ -30,7 +30,7 @@ def _colorize_depth_turbo(
     return rgb
 
 
-def _compose_preview_canvas(frame: RGBDFrame, fps: float, panel_height: int = 640) -> np.ndarray:
+def _compose_preview_canvas(frame: RGBDFrame, panel_height: int = 640) -> np.ndarray:
     """Compose upright [RGB | Depth] into a single (H, 2*W, 3) uint8 canvas in ~1.5 ms."""
     view = frame.upright()
     rh, rw, _ = view.rgb.shape
@@ -78,7 +78,7 @@ class _LivePreview:
             plt.show(block=False)
 
     def render(self, frame: RGBDFrame, fps: float) -> bool:
-        canvas_rgb = _compose_preview_canvas(frame, fps)
+        canvas_rgb = _compose_preview_canvas(frame)
         dh, dw = frame.depth.shape
         center_d = float(frame.depth[dh // 2, dw // 2])
 

@@ -26,7 +26,6 @@ class ProtocolError(ValueError):
 class MsgType(IntEnum):
     SESSION_INFO = 0x01
     RGBD_FRAME = 0x02
-    HEARTBEAT = 0x03
 
 
 class FrameFlags(IntFlag):
@@ -138,10 +137,6 @@ def encode_session_info(device: str, session_id: str) -> bytes:
         0,
     )
     return envelope + header
-
-
-def encode_heartbeat() -> bytes:
-    return ENVELOPE_STRUCT.pack(MAGIC, PROTOCOL_VERSION, MsgType.HEARTBEAT, 0, 0, 0)
 
 
 def delta_shuffle_compress_lz4(depth_f16: np.ndarray) -> bytes | None:
@@ -339,8 +334,6 @@ class StreamUnpacker:
                 if header_len != FRAME_HEADER_STRUCT.size:
                     raise ProtocolError(f"Invalid RGBD header size: {header_len}")
                 out.append(decode_rgbd_frame(flags, self._buf, h_start, payload_len))
-            elif msg_type == MsgType.HEARTBEAT:
-                pass
 
             self._pos = p_end
 
