@@ -12,6 +12,13 @@ enum ConnectionMode: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+struct SavedServer: Identifiable, Codable, Equatable {
+    var id: UUID = UUID()
+    var name: String
+    var ip: String
+    var port: UInt16
+}
+
 struct DiscoveredPeer: Identifiable, Hashable {
     let id: String
     let name: String
@@ -35,7 +42,7 @@ enum TransportState: Equatable {
         case .idle:
             return "IDLE"
         case .listening(let port):
-            return "READY :\(port)"
+            return "READY :\(String(port))"
         case .connecting:
             return "CONNECTING"
         case .connected(let peer):
@@ -61,6 +68,7 @@ final class StreamTransport: ObservableObject {
     @Published var port: UInt16 {
         didSet { UserDefaults.standard.set(Int(port), forKey: Keys.port) }
     }
+    @Published private(set) var savedServers: [SavedServer] = []
 
     @Published private(set) var state: TransportState = .idle
     @Published private(set) var discoveredPeers: [DiscoveredPeer] = []
@@ -72,6 +80,7 @@ final class StreamTransport: ObservableObject {
         static let mode = "ilidar.connectionMode"
         static let host = "ilidar.remoteHost"
         static let port = "ilidar.port"
+        static let savedServers = "ilidar.savedServers"
     }
 
     static let bonjourServiceType = "_ilidar._tcp"
@@ -87,16 +96,16 @@ final class StreamTransport: ObservableObject {
     private var activeConnection: NWConnection?
     private let deviceName: String
 
-    // Telemetry counters (protected by transportQueue)
     private var statsWindowStart: TimeInterval = CACurrentMediaTime()
     private var statsFramesSent: Int = 0
     private var statsBytesSent: Int = 0
 
     init() {
-        let savedMode = UserDefaults.standard.string(forKey: Keys.mode)
+        let defaults = UserDefaults.standard
+        let savedMode = defaults.string(forKey: Keys.mode)
             .flatMap(ConnectionMode.init(rawValue:)) ?? .listen
-        let savedHost = UserDefaults.standard.string(forKey: Keys.host) ?? "192.168.1.100"
-        let savedPort = UserDefaults.standard.integer(forKey: Keys.port)
+        let savedHost = defaults.string(forKey: Keys.host) ?? "192.168.1.100"
+        let savedPort = defaults.integer(forKey: Keys.port)
 
         self.mode = savedMode
         self.host = savedHost
@@ -104,12 +113,67 @@ final class StreamTransport: ObservableObject {
         self.deviceName = UIDevice.current.name
         self.localIPAddress = Self.currentWiFiAddress()
 
+        loadSavedServers()
         applyCurrentMode()
     }
 
     deinit {
         stopAll()
     }
+
+    // MARK: - Saved Server History
+
+    func saveServer(name: String, ip: String, port: UInt16) {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedIP = ip.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedIP.isEmpty else { return }
+        let displayName = trimmedName.isEmpty ? trimmedIP : trimmedName
+
+        if let idx = savedServers.firstIndex(where: { $0.ip == trimmedIP && $0.port == port }) {
+            savedServers[idx].name = displayName
+            let updated = savedServers.remove(at: idx)
+            savedServers.insert(updated, at: 0)
+        } else {
+            savedServers.insert(SavedServer(name: displayName, ip: trimmedIP, port: port), at: 0)
+        }
+        persistSavedServers()
+    }
+
+    func removeSavedServers(at offsets: IndexSet) {
+        for index in offsets.sorted(by: >) {
+            savedServers.remove(at: index)
+        }
+        persistSavedServers()
+    }
+
+    func selectAndConnect(_ server: SavedServer) {
+        host = server.ip
+        port = server.port
+        saveServer(name: server.name, ip: server.ip, port: server.port)
+        connectToConfiguredHost()
+    }
+
+    private func loadSavedServers() {
+        let defaults = UserDefaults.standard
+        if let data = defaults.data(forKey: Keys.savedServers),
+           let decoded = try? JSONDecoder().decode([SavedServer].self, from: data),
+           !decoded.isEmpty {
+            savedServers = decoded
+            return
+        }
+        savedServers = [
+            SavedServer(name: "Local PC", ip: host, port: port)
+        ]
+        persistSavedServers()
+    }
+
+    private func persistSavedServers() {
+        if let data = try? JSONEncoder().encode(savedServers) {
+            UserDefaults.standard.set(data, forKey: Keys.savedServers)
+        }
+    }
+
+    // MARK: - Mode Management
 
     func applyCurrentMode() {
         localIPAddress = Self.currentWiFiAddress()
@@ -123,8 +187,6 @@ final class StreamTransport: ObservableObject {
             publishState(.idle)
         }
     }
-
-    // MARK: - Listen Mode (USB iproxy + Wi-Fi Bonjour Server)
 
     func startListening() {
         let listenPort = port
@@ -172,8 +234,6 @@ final class StreamTransport: ObservableObject {
         }
     }
 
-    // MARK: - Connect Mode (Wi-Fi Push Client + Bonjour Discovery)
-
     func connectToConfiguredHost() {
         let targetHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
         let targetPort = port
@@ -181,8 +241,12 @@ final class StreamTransport: ObservableObject {
             publishState(.failed("Invalid host or port"))
             return
         }
+        // Automatically remember connected host in history
+        let existingName = savedServers.first(where: { $0.ip == targetHost && $0.port == targetPort })?.name ?? targetHost
+        saveServer(name: existingName, ip: targetHost, port: targetPort)
+
         let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(targetHost), port: nwPort)
-        connect(to: endpoint, label: "\(targetHost):\(targetPort)")
+        connect(to: endpoint, label: "\(targetHost):\(String(targetPort))")
     }
 
     func connect(to peer: DiscoveredPeer) {

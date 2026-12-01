@@ -144,6 +144,30 @@ def encode_heartbeat() -> bytes:
     return ENVELOPE_STRUCT.pack(MAGIC, PROTOCOL_VERSION, MsgType.HEARTBEAT, 0, 0, 0)
 
 
+def delta_shuffle_compress_lz4(depth_f16: np.ndarray) -> bytes | None:
+    u16 = np.ascontiguousarray(depth_f16, dtype="<f2").view("<u2").ravel()
+    if u16.size == 0:
+        return None
+    delta = np.empty_like(u16)
+    delta[0] = u16[0]
+    delta[1:] = u16[1:] - u16[:-1]
+    shuffled = np.ascontiguousarray(delta.view(np.uint8).reshape(-1, 2).T).tobytes()
+    compressed = lz4.block.compress(shuffled, store_size=False)
+    if 0 < len(compressed) < len(shuffled):
+        return compressed
+    return None
+
+
+def delta_unshuffle_decompress_lz4(compressed: bytes, word_count: int) -> np.ndarray:
+    raw_len = word_count * 2
+    shuffled = lz4.block.decompress(compressed, uncompressed_size=raw_len)
+    if len(shuffled) != raw_len:
+        raise ProtocolError(f"Depth byte count mismatch: expected={raw_len}, got={len(shuffled)}")
+    delta_u8 = np.frombuffer(shuffled, dtype=np.uint8).reshape(2, word_count).T.copy()
+    restored_u16 = np.cumsum(delta_u8.view("<u2"), dtype=np.uint16)
+    return restored_u16.view("<f2")
+
+
 def encode_rgbd_frame(
     *,
     frame_id: int,
@@ -161,15 +185,14 @@ def encode_rgbd_frame(
 
     depth_h, depth_w = depth_f16.shape
     rgb_w, rgb_h = rgb_size_wh
-    raw_depth = np.ascontiguousarray(depth_f16, dtype="<f2").tobytes()
 
     flags = FrameFlags.DEPTH_SMOOTHED if depth_smoothed else FrameFlags.NONE
-    depth_payload = raw_depth
-    if use_lz4 and raw_depth:
-        compressed = lz4.block.compress(raw_depth, store_size=False)
-        if 0 < len(compressed) < len(raw_depth):
-            depth_payload = compressed
-            flags |= FrameFlags.DEPTH_LZ4
+    compressed = delta_shuffle_compress_lz4(depth_f16) if use_lz4 else None
+    if compressed is not None:
+        depth_payload = compressed
+        flags |= FrameFlags.DEPTH_LZ4
+    else:
+        depth_payload = np.ascontiguousarray(depth_f16, dtype="<f2").tobytes()
 
     frame_header = FRAME_HEADER_STRUCT.pack(
         frame_id,
@@ -231,18 +254,19 @@ def decode_rgbd_frame(
     rgb_bytes = bytes(buf[p_start:rgb_end])
     depth_bytes = bytes(buf[rgb_end:depth_end])
 
-    expected_depth_bytes = depth_w * depth_h * 2
+    word_count = depth_w * depth_h
     if flags & FrameFlags.DEPTH_LZ4:
-        raw_depth = lz4.block.decompress(depth_bytes, uncompressed_size=expected_depth_bytes)
+        depth_f16 = delta_unshuffle_decompress_lz4(depth_bytes, word_count)
     else:
-        raw_depth = depth_bytes
+        expected_depth_bytes = word_count * 2
+        if len(depth_bytes) != expected_depth_bytes:
+            raise ProtocolError(
+                f"Depth byte count mismatch: expected={expected_depth_bytes}, "
+                f"got={len(depth_bytes)}"
+            )
+        depth_f16 = np.frombuffer(depth_bytes, dtype="<f2")
 
-    if len(raw_depth) != expected_depth_bytes:
-        raise ProtocolError(
-            f"Depth byte count mismatch: expected={expected_depth_bytes}, got={len(raw_depth)}"
-        )
-
-    depth = np.frombuffer(raw_depth, dtype="<f2").astype(np.float32).reshape((depth_h, depth_w))
+    depth = depth_f16.astype(np.float32).reshape((depth_h, depth_w))
     with Image.open(io.BytesIO(rgb_bytes)) as img:
         rgb = np.asarray(img.convert("RGB"), dtype=np.uint8)
 

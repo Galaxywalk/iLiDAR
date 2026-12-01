@@ -16,7 +16,7 @@ enum StreamProtocol {
 
     struct FrameFlags: OptionSet {
         let rawValue: UInt16
-        static let depthLZ4 = FrameFlags(rawValue: 1 << 0)
+        static let depthDeltaShuffleLZ4 = FrameFlags(rawValue: 1 << 0)
         static let depthSmoothed = FrameFlags(rawValue: 1 << 1)
     }
 
@@ -39,12 +39,6 @@ enum StreamProtocol {
         return packet
     }
 
-    static func encodeHeartbeat() -> Data {
-        var packet = Data(capacity: envelopeSize)
-        appendEnvelope(to: &packet, type: .heartbeat, flags: [], headerLength: 0, payloadLength: 0)
-        return packet
-    }
-
     static func encodeRGBDFrame(
         frameID: UInt64,
         timestampNs: UInt64,
@@ -56,14 +50,13 @@ enum StreamProtocol {
         kDepth: SIMD4<Float>,
         jpegData: Data,
         rawDepthData: Data,
-        useLZ4: Bool,
         depthSmoothed: Bool
     ) -> Data {
         var flags: FrameFlags = depthSmoothed ? [.depthSmoothed] : []
         let depthPayload: Data
-        if useLZ4, let compressed = compressLZ4Raw(rawDepthData) {
+        if let compressed = deltaShuffleCompressLZ4(rawDepthData) {
             depthPayload = compressed
-            flags.insert(.depthLZ4)
+            flags.insert(.depthDeltaShuffleLZ4)
         } else {
             depthPayload = rawDepthData
         }
@@ -79,7 +72,6 @@ enum StreamProtocol {
             payloadLength: UInt32(payloadLength)
         )
 
-        // 64-byte fixed binary frame header (big-endian)
         packet.appendUInt64BE(frameID)
         packet.appendUInt64BE(timestampNs)
         packet.appendUInt16BE(rgbWidth)
@@ -105,7 +97,33 @@ enum StreamProtocol {
         return packet
     }
 
-    static func compressLZ4Raw(_ source: Data) -> Data? {
+    /// 100% bit-exact lossless Float16 compression via UInt16 word-delta + byte-plane shuffle + LZ4.
+    static func deltaShuffleCompressLZ4(_ rawDepth: Data) -> Data? {
+        let byteCount = rawDepth.count
+        guard byteCount >= 2, byteCount % 2 == 0 else { return nil }
+        let wordCount = byteCount / 2
+
+        var shuffled = Data(count: byteCount)
+        rawDepth.withUnsafeBytes { srcRaw in
+            shuffled.withUnsafeMutableBytes { dstRaw in
+                guard let srcWords = srcRaw.baseAddress?.assumingMemoryBound(to: UInt16.self),
+                      let dstBytes = dstRaw.baseAddress?.assumingMemoryBound(to: UInt8.self) else {
+                    return
+                }
+                var prev: UInt16 = 0
+                for i in 0..<wordCount {
+                    let curr = UInt16(littleEndian: srcWords[i])
+                    let delta = curr &- prev
+                    prev = curr
+                    dstBytes[i] = UInt8(truncatingIfNeeded: delta)
+                    dstBytes[wordCount + i] = UInt8(truncatingIfNeeded: delta >> 8)
+                }
+            }
+        }
+        return compressLZ4Raw(shuffled)
+    }
+
+    private static func compressLZ4Raw(_ source: Data) -> Data? {
         guard !source.isEmpty else { return nil }
         let capacity = source.count
         var destination = Data(count: capacity)

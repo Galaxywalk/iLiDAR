@@ -7,6 +7,22 @@ import Metal
 import UIKit
 import simd
 
+enum RGBResolution: Int, CaseIterable, Identifiable {
+    case w640 = 640
+    case w960 = 960
+    case w1920 = 1920
+
+    var id: Int { rawValue }
+
+    var label: String {
+        switch self {
+        case .w640: return "640×480"
+        case .w960: return "960×720"
+        case .w1920: return "1920×1440"
+        }
+    }
+}
+
 final class FrameEncoder {
     private let encodeQueue = DispatchQueue(label: "com.ilidar.frame-encoder", qos: .userInitiated)
     private let ciContext: CIContext
@@ -29,19 +45,31 @@ final class FrameEncoder {
         depthBuffer: CVPixelBuffer,
         intrinsics: matrix_float3x3,
         referenceDimensions: CGSize,
+        rgbResolution: RGBResolution,
         jpegQuality: Float,
-        useLZ4: Bool,
         depthSmoothed: Bool,
         completion: @escaping (Data?) -> Void
     ) {
         encodeQueue.async { [self] in
-            let rgbWidth = CVPixelBufferGetWidth(colorBuffer)
-            let rgbHeight = CVPixelBufferGetHeight(colorBuffer)
+            let srcWidth = CVPixelBufferGetWidth(colorBuffer)
+            let srcHeight = CVPixelBufferGetHeight(colorBuffer)
+            let rgbWidth = min(srcWidth, rgbResolution.rawValue)
+            let rgbHeight = (rgbWidth == srcWidth)
+                ? srcHeight
+                : max(2, Int((Double(srcHeight) * Double(rgbWidth) / Double(max(srcWidth, 1))).rounded()))
+
             let depthWidth = CVPixelBufferGetWidth(depthBuffer)
             let depthHeight = CVPixelBufferGetHeight(depthBuffer)
 
-            guard let jpegData = encodeJPEG(from: colorBuffer, quality: jpegQuality),
-                  let rawDepth = Self.extractFloat16Depth(from: depthBuffer) else {
+            guard let jpegData = encodeJPEG(
+                from: colorBuffer,
+                srcWidth: srcWidth,
+                srcHeight: srcHeight,
+                dstWidth: rgbWidth,
+                dstHeight: rgbHeight,
+                quality: jpegQuality
+            ),
+            let rawDepth = Self.extractFloat16Depth(from: depthBuffer) else {
                 completion(nil)
                 return
             }
@@ -70,15 +98,29 @@ final class FrameEncoder {
                 kDepth: kDepth,
                 jpegData: jpegData,
                 rawDepthData: rawDepth,
-                useLZ4: useLZ4,
                 depthSmoothed: depthSmoothed
             )
             completion(packet)
         }
     }
 
-    private func encodeJPEG(from colorBuffer: CVPixelBuffer, quality: Float) -> Data? {
-        let ciImage = CIImage(cvPixelBuffer: colorBuffer)
+    private func encodeJPEG(
+        from colorBuffer: CVPixelBuffer,
+        srcWidth: Int,
+        srcHeight: Int,
+        dstWidth: Int,
+        dstHeight: Int,
+        quality: Float
+    ) -> Data? {
+        var ciImage = CIImage(cvPixelBuffer: colorBuffer)
+        if dstWidth != srcWidth || dstHeight != srcHeight {
+            let sx = CGFloat(dstWidth) / CGFloat(max(srcWidth, 1))
+            let sy = CGFloat(dstHeight) / CGFloat(max(srcHeight, 1))
+            ciImage = ciImage
+                .transformed(by: CGAffineTransform(scaleX: sx, y: sy))
+                .cropped(to: CGRect(x: 0, y: 0, width: dstWidth, height: dstHeight))
+        }
+
         let qualityOption = CIImageRepresentationOption(
             rawValue: kCGImageDestinationLossyCompressionQuality as String
         )

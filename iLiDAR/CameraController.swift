@@ -76,8 +76,8 @@ final class CameraController: NSObject {
     private let configLock = NSLock()
     private var _isStreamingEnabled: Bool = true
     private var _targetFPS: Int = 15
-    private var _jpegQuality: Float = 0.5
-    private var _useLZ4: Bool = true
+    private var _rgbResolution: RGBResolution = .w960
+    private var _jpegQuality: Float = 0.45
     private var _isFilteringEnabled: Bool = true
 
     private var frameCounter: UInt64 = 0
@@ -95,12 +95,12 @@ final class CameraController: NSObject {
         }
     }
 
-    func updateStreamConfig(enabled: Bool, targetFPS: Int, jpegQuality: Float, useLZ4: Bool) {
+    func updateStreamConfig(enabled: Bool, targetFPS: Int, rgbResolution: RGBResolution, jpegQuality: Float) {
         configLock.withLock {
             _isStreamingEnabled = enabled
             _targetFPS = max(1, min(30, targetFPS))
+            _rgbResolution = rgbResolution
             _jpegQuality = max(0.1, min(0.95, jpegQuality))
-            _useLZ4 = useLZ4
         }
     }
 
@@ -173,8 +173,8 @@ final class CameraController: NSObject {
             delegate?.onNewData(capturedData: captured)
         }
 
-        let (streamingEnabled, fps, jpegQuality, useLZ4, smoothed) = configLock.withLock {
-            (_isStreamingEnabled, _targetFPS, _jpegQuality, _useLZ4, _isFilteringEnabled)
+        let (streamingEnabled, fps, rgbRes, jpegQuality, smoothed) = configLock.withLock {
+            (_isStreamingEnabled, _targetFPS, _rgbResolution, _jpegQuality, _isFilteringEnabled)
         }
         guard streamingEnabled else { return }
 
@@ -196,8 +196,8 @@ final class CameraController: NSObject {
             depthBuffer: depthBuffer,
             intrinsics: intrinsics,
             referenceDimensions: referenceDimensions,
+            rgbResolution: rgbRes,
             jpegQuality: jpegQuality,
-            useLZ4: useLZ4,
             depthSmoothed: smoothed
         ) { [weak self] packet in
             guard let self else { return }

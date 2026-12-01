@@ -33,16 +33,16 @@ final class CameraManager: ObservableObject, CaptureDataReceiver {
         }
     }
 
-    @Published var jpegQuality: Float {
+    @Published var rgbResolution: RGBResolution {
         didSet {
-            UserDefaults.standard.set(jpegQuality, forKey: Keys.jpegQuality)
+            UserDefaults.standard.set(rgbResolution.rawValue, forKey: Keys.rgbWidth)
             syncStreamConfig()
         }
     }
 
-    @Published var useLZ4Compression: Bool {
+    @Published var jpegQuality: Float {
         didSet {
-            UserDefaults.standard.set(useLZ4Compression, forKey: Keys.lz4)
+            UserDefaults.standard.set(jpegQuality, forKey: Keys.jpegQuality)
             syncStreamConfig()
         }
     }
@@ -51,8 +51,8 @@ final class CameraManager: ObservableObject, CaptureDataReceiver {
         static let filtering = "ilidar.depthFiltering"
         static let streaming = "ilidar.streamingEnabled"
         static let fps = "ilidar.targetFPS"
+        static let rgbWidth = "ilidar.rgbWidth"
         static let jpegQuality = "ilidar.jpegQuality"
-        static let lz4 = "ilidar.useLZ4"
     }
 
     init() {
@@ -60,14 +60,15 @@ final class CameraManager: ObservableObject, CaptureDataReceiver {
         let savedFiltering = defaults.object(forKey: Keys.filtering) as? Bool ?? true
         let savedStreaming = defaults.object(forKey: Keys.streaming) as? Bool ?? true
         let savedFPS = defaults.object(forKey: Keys.fps) as? Int ?? 15
-        let savedQuality = defaults.object(forKey: Keys.jpegQuality) as? Float ?? 0.5
-        let savedLZ4 = defaults.object(forKey: Keys.lz4) as? Bool ?? true
+        let savedRGB = (defaults.object(forKey: Keys.rgbWidth) as? Int)
+            .flatMap(RGBResolution.init(rawValue:)) ?? .w960
+        let savedQuality = defaults.object(forKey: Keys.jpegQuality) as? Float ?? 0.45
 
         self.isFilteringDepth = savedFiltering
         self.isStreamingEnabled = savedStreaming
         self.targetFPS = max(1, min(30, savedFPS))
+        self.rgbResolution = savedRGB
         self.jpegQuality = max(0.2, min(0.9, savedQuality))
-        self.useLZ4Compression = savedLZ4
 
         self.controller = CameraController(transport: transport)
 
@@ -81,8 +82,8 @@ final class CameraManager: ObservableObject, CaptureDataReceiver {
         controller.updateStreamConfig(
             enabled: isStreamingEnabled,
             targetFPS: targetFPS,
-            jpegQuality: jpegQuality,
-            useLZ4: useLZ4Compression
+            rgbResolution: rgbResolution,
+            jpegQuality: jpegQuality
         )
     }
 

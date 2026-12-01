@@ -69,9 +69,15 @@ def test_protocol_roundtrip_and_fragmentation(
     )
 
     if use_lz4:
-        # LZ4 should shrink real LiDAR Float16 depth data significantly
-        raw_total = 16 + 64 + len(rgb_jpeg) + depth_f16.nbytes
-        assert len(stream_bytes) < raw_total
+        # Delta + Byte-Shuffle + LZ4 shrinks 150 KB real LiDAR depth down to ~55 KB
+        depth_payload_len = len(stream_bytes) - (
+            len(encode_session_info("iPhone 15 Pro", "20261201_120000"))
+            + len(encode_heartbeat())
+            + 16
+            + 64
+            + len(rgb_jpeg)
+        )
+        assert depth_payload_len < 60 * 1024
 
     # Feed in tiny irregular 37-byte chunks to verify TCP stream reassembly
     unpacker = StreamUnpacker()
@@ -92,7 +98,7 @@ def test_protocol_roundtrip_and_fragmentation(
     assert frame.depth_smoothed is True
     assert frame.rgb.shape == (1440, 1920, 3)
     assert frame.depth.shape == (240, 320)
-    np.testing.assert_allclose(frame.depth, depth_f16.astype(np.float32))
+    assert np.array_equal(frame.depth.astype(np.float16), depth_f16)
     np.testing.assert_allclose(np.diag(frame.K_depth)[:2], [236.6667, 236.6667], rtol=1e-5)
 
 

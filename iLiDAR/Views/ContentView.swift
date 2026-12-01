@@ -1,11 +1,6 @@
 import SwiftUI
 import UIKit
 
-enum PreviewMode: String, CaseIterable {
-    case overlay2D = "2D"
-    case pointCloud3D = "3D"
-}
-
 struct ContentView: View {
     @StateObject private var manager = CameraManager()
 
@@ -24,18 +19,9 @@ private struct MainStreamView: View {
     @ObservedObject var manager: CameraManager
     @ObservedObject var transport: StreamTransport
 
-    @State private var previewMode: PreviewMode = .overlay2D
     @State private var minDepth: Float = 0.1
     @State private var maxDepth: Float = 5.0
     @State private var showingSettings = false
-
-    // 3D Point Cloud interactive camera state
-    @State private var yaw: Float = 0.0
-    @State private var pitch: Float = 0.0
-    @State private var dragStartYaw: Float = 0.0
-    @State private var dragStartPitch: Float = 0.0
-    @State private var zoom: Float = 1.0
-    @State private var baseZoom: Float = 1.0
 
     var body: some View {
         ZStack {
@@ -44,6 +30,7 @@ private struct MainStreamView: View {
             VStack(spacing: 0) {
                 ZStack(alignment: .top) {
                     viewportContent
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                     statusHUD
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -71,60 +58,19 @@ private struct MainStreamView: View {
                 Text("LiDAR Unavailable")
                     .font(.headline)
                     .foregroundColor(.white)
-                Text(error)
+                Text(verbatim: error)
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 32)
             }
         } else if manager.dataAvailable {
-            switch previewMode {
-            case .overlay2D:
-                DepthOverlay(manager: manager, maxDepth: $maxDepth, minDepth: $minDepth)
-                    .aspectRatio(
-                        calcAspect(orientation: viewOrientation, texture: manager.capturedData.depth),
-                        contentMode: .fit
-                    )
-                    .clipped()
-            case .pointCloud3D:
-                MetalPointCloudView(
-                    rotationAngle: 0,
-                    maxDepth: $maxDepth,
-                    minDepth: $minDepth,
-                    yaw: yaw,
-                    pitch: pitch,
-                    zoom: zoom,
-                    capturedData: manager.capturedData
+            DepthOverlay(manager: manager, maxDepth: $maxDepth, minDepth: $minDepth)
+                .aspectRatio(
+                    calcAspect(orientation: viewOrientation, texture: manager.capturedData.depth),
+                    contentMode: .fit
                 )
-                .gesture(
-                    DragGesture()
-                        .onChanged { value in
-                            yaw = dragStartYaw + Float(value.translation.width) * 0.008
-                            pitch = max(-1.2, min(1.2, dragStartPitch + Float(value.translation.height) * 0.008))
-                        }
-                        .onEnded { _ in
-                            dragStartYaw = yaw
-                            dragStartPitch = pitch
-                        }
-                )
-                .simultaneousGesture(
-                    MagnificationGesture()
-                        .onChanged { scale in
-                            zoom = max(0.4, min(4.0, baseZoom * Float(scale)))
-                        }
-                        .onEnded { _ in
-                            baseZoom = zoom
-                        }
-                )
-                .onTapGesture(count: 2) {
-                    yaw = 0
-                    pitch = 0
-                    dragStartYaw = 0
-                    dragStartPitch = 0
-                    zoom = 1.0
-                    baseZoom = 1.0
-                }
-            }
+                .clipped()
         } else {
             VStack(spacing: 12) {
                 ProgressView()
@@ -143,7 +89,7 @@ private struct MainStreamView: View {
                     Circle()
                         .fill(statusColor)
                         .frame(width: 8, height: 8)
-                    Text(statusTitle)
+                    Text(verbatim: statusTitle)
                         .font(.caption.monospaced().weight(.semibold))
                         .foregroundColor(.white)
                 }
@@ -152,15 +98,17 @@ private struct MainStreamView: View {
                 .background(.ultraThinMaterial, in: Capsule())
 
                 if transport.state.isConnected && manager.isStreamingEnabled {
-                    Text(String(format: "%.1f FPS · %.2f MB/s%@",
-                                transport.sentFPS,
-                                transport.throughputMBps,
-                                manager.useLZ4Compression ? " · LZ4" : ""))
-                        .font(.caption2.monospaced())
-                        .foregroundColor(.green)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(.ultraThinMaterial, in: Capsule())
+                    Text(verbatim: String(
+                        format: "%.1f FPS · %.2f MB/s · %@",
+                        transport.sentFPS,
+                        transport.throughputMBps,
+                        manager.rgbResolution.label
+                    ))
+                    .font(.caption2.monospaced())
+                    .foregroundColor(.green)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(.ultraThinMaterial, in: Capsule())
                 }
             }
             Spacer()
@@ -174,9 +122,9 @@ private struct MainStreamView: View {
         switch transport.state {
         case .listening(let port):
             if let ip = transport.localIPAddress {
-                base = "LISTEN \(ip):\(port)"
+                base = "LISTEN \(ip):\(String(port))"
             } else {
-                base = "LISTEN :\(port)"
+                base = "LISTEN :\(String(port))"
             }
         default:
             base = transport.state.badgeText
@@ -205,15 +153,6 @@ private struct MainStreamView: View {
 
     private var bottomBar: some View {
         HStack(spacing: 12) {
-            ControlPill(
-                icon: previewMode == .overlay2D ? "photo.stack" : "cube.fill",
-                label: previewMode == .overlay2D ? "2D RGB-D" : "3D Cloud",
-                active: true,
-                tint: previewMode == .overlay2D ? .cyan : .purple
-            ) {
-                previewMode = (previewMode == .overlay2D) ? .pointCloud3D : .overlay2D
-            }
-
             ControlPill(
                 icon: "waveform.path.ecg",
                 label: "Smooth",
@@ -260,7 +199,7 @@ private struct ControlPill: View {
             VStack(spacing: 4) {
                 Image(systemName: icon)
                     .font(.system(size: 18, weight: .semibold))
-                Text(label)
+                Text(verbatim: label)
                     .font(.caption2.weight(.medium))
             }
             .foregroundColor(active ? tint : .secondary)
@@ -283,11 +222,16 @@ private struct SettingsSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var portText: String = ""
+    @State private var serverNameText: String = ""
+    @State private var showingAddServer: Bool = false
 
     var body: some View {
         NavigationStack {
             Form {
                 connectionSection
+                if transport.mode == .connect {
+                    savedServersSection
+                }
                 streamSection
                 depthRangeSection
             }
@@ -295,11 +239,17 @@ private struct SettingsSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+                    Button("Done") {
+                        commitPort()
+                        dismiss()
+                    }
                 }
             }
             .onAppear {
                 portText = String(transport.port)
+            }
+            .sheet(isPresented: $showingAddServer) {
+                AddServerSheet(transport: transport)
             }
         }
     }
@@ -308,7 +258,7 @@ private struct SettingsSheet: View {
         Section {
             Picker("Mode", selection: $transport.mode) {
                 ForEach(ConnectionMode.allCases) { item in
-                    Text(item.rawValue).tag(item)
+                    Text(verbatim: item.rawValue).tag(item)
                 }
             }
             .pickerStyle(.segmented)
@@ -324,18 +274,20 @@ private struct SettingsSheet: View {
             }
 
             if transport.mode == .listen {
+                let portStr = String(transport.port)
                 VStack(alignment: .leading, spacing: 6) {
-                    Label(
-                        "Wi-Fi: \(transport.localIPAddress ?? "Unavailable"):\(transport.port)",
-                        systemImage: "wifi"
-                    )
-                    .font(.subheadline.monospaced())
-                    Label(
-                        "USB: iproxy \(transport.port) \(transport.port) → ilidar connect --usb",
-                        systemImage: "cable.connector"
-                    )
-                    .font(.caption.monospaced())
-                    .foregroundColor(.secondary)
+                    HStack(spacing: 8) {
+                        Image(systemName: "wifi")
+                        Text(verbatim: "Wi-Fi: \(transport.localIPAddress ?? "Unavailable"):\(portStr)")
+                            .font(.subheadline.monospaced())
+                    }
+                    HStack(spacing: 8) {
+                        Image(systemName: "cable.connector")
+                            .foregroundColor(.secondary)
+                        Text(verbatim: "USB: iproxy \(portStr) \(portStr) → ilidar connect --usb")
+                            .font(.caption.monospaced())
+                            .foregroundColor(.secondary)
+                    }
                 }
                 if transport.state.isConnected {
                     Button("Disconnect Peer", role: .destructive) {
@@ -349,7 +301,8 @@ private struct SettingsSheet: View {
                             transport.connect(to: peer)
                         } label: {
                             HStack {
-                                Label(peer.name, systemImage: "desktopcomputer")
+                                Image(systemName: "desktopcomputer")
+                                Text(verbatim: peer.name)
                                 Spacer()
                                 Text("Connect")
                                     .font(.caption)
@@ -369,26 +322,69 @@ private struct SettingsSheet: View {
                         transport.disconnectActiveConnection()
                     }
                 } else {
-                    Button("Connect to \(transport.host):\(transport.port)") {
+                    Button {
                         commitPort()
                         transport.connectToConfiguredHost()
+                    } label: {
+                        Text(verbatim: "Connect to \(transport.host):\(String(transport.port))")
                     }
                 }
             }
         } header: {
             Text("Connection")
+        }
+    }
+
+    private var savedServersSection: some View {
+        Section {
+            ForEach(transport.savedServers) { server in
+                Button {
+                    portText = String(server.port)
+                    transport.selectAndConnect(server)
+                } label: {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(verbatim: server.name)
+                                .foregroundColor(.primary)
+                            Text(verbatim: "\(server.ip):\(String(server.port))")
+                                .font(.caption.monospaced())
+                                .foregroundColor(.secondary)
+                        }
+                        Spacer()
+                        if server.ip == transport.host && server.port == transport.port {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundColor(.accentColor)
+                        }
+                    }
+                }
+            }
+            .onDelete(perform: transport.removeSavedServers)
+
+            Button {
+                showingAddServer = true
+            } label: {
+                Label("Add Saved Server", systemImage: "plus.circle")
+            }
+        } header: {
+            Text("Saved Servers")
         } footer: {
-            Text("Listen mode lets your PC pull data over USB (iproxy) or auto-discover this iPhone via Bonjour with zero IP setup.")
+            Text("Tap a saved server to connect immediately, or swipe left to delete.")
         }
     }
 
     private var streamSection: some View {
         Section("Stream Encoding") {
+            Picker("RGB Resolution", selection: $manager.rgbResolution) {
+                ForEach(RGBResolution.allCases) { res in
+                    Text(verbatim: res.label).tag(res)
+                }
+            }
+
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     Text("Frame Rate")
                     Spacer()
-                    Text("\(manager.targetFPS) FPS")
+                    Text(verbatim: "\(String(manager.targetFPS)) FPS")
                         .monospacedDigit()
                         .foregroundColor(.secondary)
                 }
@@ -406,14 +402,13 @@ private struct SettingsSheet: View {
                 HStack {
                     Text("RGB JPEG Quality")
                     Spacer()
-                    Text(String(format: "%.2f", manager.jpegQuality))
+                    Text(verbatim: String(format: "%.2f", manager.jpegQuality))
                         .monospacedDigit()
                         .foregroundColor(.secondary)
                 }
                 Slider(value: $manager.jpegQuality, in: 0.2...0.9, step: 0.05)
             }
 
-            Toggle("Lossless LZ4 Depth Compression", isOn: $manager.useLZ4Compression)
             Toggle("Temporal-Spatial Depth Smoothing", isOn: $manager.isFilteringDepth)
         }
     }
@@ -424,7 +419,7 @@ private struct SettingsSheet: View {
                 HStack {
                     Text("Min Depth")
                     Spacer()
-                    Text(String(format: "%.2f m", minDepth)).monospacedDigit()
+                    Text(verbatim: String(format: "%.2f m", minDepth)).monospacedDigit()
                 }
                 Slider(
                     value: Binding(
@@ -444,7 +439,7 @@ private struct SettingsSheet: View {
                 HStack {
                     Text("Max Depth")
                     Spacer()
-                    Text(String(format: "%.2f m", maxDepth)).monospacedDigit()
+                    Text(verbatim: String(format: "%.2f m", maxDepth)).monospacedDigit()
                 }
                 Slider(
                     value: Binding(
@@ -464,15 +459,57 @@ private struct SettingsSheet: View {
     }
 
     private func commitPort() {
-        if let parsed = UInt16(portText), parsed > 0 {
+        let digits = portText.filter(\.isNumber)
+        if let parsed = UInt16(digits), parsed > 0 {
             if transport.port != parsed {
                 transport.port = parsed
                 if transport.mode == .listen {
                     transport.startListening()
                 }
             }
+            portText = String(parsed)
         } else {
             portText = String(transport.port)
+        }
+    }
+}
+
+private struct AddServerSheet: View {
+    @ObservedObject var transport: StreamTransport
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var name: String = ""
+    @State private var ip: String = ""
+    @State private var port: String = "5678"
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                TextField("Server Name (e.g., Lab PC)", text: $name)
+                TextField("IP Address (e.g., 192.168.1.100)", text: $ip)
+                    .keyboardType(.numbersAndPunctuation)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                TextField("Port (e.g., 5678)", text: $port)
+                    .keyboardType(.numberPad)
+            }
+            .navigationTitle("Save Server")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        let parsedPort = UInt16(port.filter(\.isNumber)) ?? 5678
+                        transport.saveServer(name: name, ip: ip, port: parsedPort)
+                        transport.host = ip.trimmingCharacters(in: .whitespacesAndNewlines)
+                        transport.port = parsedPort
+                        dismiss()
+                    }
+                    .disabled(ip.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
         }
     }
 }

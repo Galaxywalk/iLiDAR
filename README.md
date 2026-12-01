@@ -1,6 +1,6 @@
 # iLiDAR — Real-Time iPhone LiDAR + RGB-D Streaming
 
-**iLiDAR** turns an iPhone Pro / iPad Pro into a low-latency, plug-and-play RGB-D visual sensor. It streams synchronized `1920×1440` RGB frames, `320×240` `Float16` LiDAR depth maps (losslessly compressed with LZ4), hardware presentation timestamps, and calibrated camera intrinsics over **USB (`iproxy`)** or **Wi-Fi (Bonjour auto-discovery)** directly into a 5-line Python SDK.
+**iLiDAR** turns an iPhone Pro / iPad Pro into a low-latency, plug-and-play RGB-D visual sensor. It streams synchronized RGB frames (`960×720` default, selectable `640×480` / `960×720` / `1920×1440`), `320×240` `Float16` LiDAR depth maps (bit-exact lossless Delta + Byte-Shuffle + LZ4 compression at ~1.1 MB/s @ 15 FPS), hardware presentation timestamps, and calibrated camera intrinsics over **USB (`iproxy`)** or **Wi-Fi (Bonjour auto-discovery)** directly into a 5-line Python SDK.
 
 [Project Page](https://galaxywalk.github.io/project/ilidar/) · [MIT License](LICENSE.txt)
 
@@ -9,11 +9,11 @@
 ## Highlights
 
 - **Pure Swift, Zero CocoaPods**: Built directly on Apple's native `AVFoundation`, `Metal`, `Compression` (`LZ4`), and `Network.framework`. Clone and build `iLiDAR.xcodeproj` immediately in Xcode.
-- **Atomic Frame Stream (`ILDR` v2)**: Every frame arrives as a single synchronized message containing JPEG RGB, lossless LZ4 `Float16` depth, hardware nanosecond timestamp, and pre-scaled `3×3` intrinsics (`K_rgb`, `K_depth`).
-- **USB Wired & Zero-Config Wi-Fi**:
+- **Compact Atomic Frame Stream (`ILDR` v2)**: Every frame arrives as a single synchronized message containing JPEG RGB, bit-exact lossless Delta+Shuffle+LZ4 `Float16` depth (~2.7× smaller than raw), hardware nanosecond timestamp, and pre-scaled `3×3` intrinsics (`K_rgb`, `K_depth`).
+- **USB Wired, Zero-Config Wi-Fi & Saved Servers**:
   - **Listen Mode (Default)**: iPhone listens on `:5678` and advertises `_ilidar._tcp` via Bonjour. Pull full-rate 30 FPS streams over a USB cable (`iproxy 5678 5678`) or auto-discover over Wi-Fi without typing IP addresses.
-  - **Connect Mode**: Browse PC listeners on the LAN with one tap or enter a target host/port.
-- **2D Overlay & Interactive 3D Point Cloud**: Switch between Metal-accelerated RGB+Depth heatmap overlay and an interactive orbit/zoom 3D point cloud directly on the device.
+  - **Connect Mode**: Browse PC listeners via Bonjour or tap any saved server from your connection history.
+- **Low-Latency Desktop Viewer (`--preview`)**: Decoupled background receiver thread with OpenCV (`cv2.imshow`) real-time viewer and center-point distance HUD.
 
 ---
 

@@ -1,58 +1,132 @@
-"""Command-line interface for iLiDAR streaming, live preview, discovery, and recording."""
+"""Command-line interface for iLiDAR streaming, low-latency preview, discovery, and recording."""
 
 from __future__ import annotations
 
 import argparse
 import sys
+import threading
 import time
 from pathlib import Path
 
 import numpy as np
+from PIL import Image
 
 from .protocol import RGBDFrame
 from .stream import DEFAULT_PORT, LiDARStream, SessionRecorder, discover_devices, load_recording
 
 
+def _colorize_depth_turbo(
+    depth_m: np.ndarray, min_d: float = 0.1, max_d: float = 5.0
+) -> np.ndarray:
+    """Fast vectorized Jet/Turbo-like RGB colormap without Matplotlib overhead."""
+    span = max(max_d - min_d, 1e-3)
+    norm = np.clip((np.nan_to_num(depth_m, nan=0.0) - min_d) / span, 0.0, 1.0)
+    r = np.clip(1.5 - np.abs(4.0 * norm - 3.0), 0.0, 1.0)
+    g = np.clip(1.5 - np.abs(4.0 * norm - 2.0), 0.0, 1.0)
+    b = np.clip(1.5 - np.abs(4.0 * norm - 1.0), 0.0, 1.0)
+    mask = np.isfinite(depth_m) & (depth_m > 0.02)
+    rgb = (np.stack((r, g, b), axis=-1) * 255.0).astype(np.uint8)
+    rgb[~mask] = 0
+    return rgb
+
+
+def _compose_preview_canvas(frame: RGBDFrame, fps: float, panel_height: int = 640) -> np.ndarray:
+    """Compose upright [RGB | Depth] into a single (H, 2*W, 3) uint8 canvas in ~1.5 ms."""
+    view = frame.upright()
+    rh, rw, _ = view.rgb.shape
+    panel_width = max(2, int(round(panel_height * (rw / max(rh, 1)))))
+
+    rgb_resized = np.asarray(
+        Image.fromarray(view.rgb).resize((panel_width, panel_height), Image.Resampling.BILINEAR),
+        dtype=np.uint8,
+    )
+    depth_rgb = _colorize_depth_turbo(view.depth, min_d=0.1, max_d=5.0)
+    depth_resized = np.asarray(
+        Image.fromarray(depth_rgb).resize((panel_width, panel_height), Image.Resampling.NEAREST),
+        dtype=np.uint8,
+    )
+    return np.hstack((rgb_resized, depth_resized))
+
+
 class _LivePreview:
-    """Lightweight side-by-side Matplotlib viewer (imported lazily when --preview is enabled)."""
+    """Low-latency desktop viewer using OpenCV (`cv2.imshow`) with Matplotlib fallback."""
+
+    WINDOW_TITLE = "iLiDAR Live RGB-D (press Q / Esc to quit)"
 
     def __init__(self) -> None:
-        import matplotlib.pyplot as plt
+        self._cv2 = None
+        self._plt = None
+        self._fig = None
+        self._im = None
 
-        self._plt = plt
-        plt.ion()
-        self._fig, (self._ax_rgb, self._ax_depth) = plt.subplots(1, 2, figsize=(11, 4.8))
-        if self._fig.canvas.manager is not None:
-            self._fig.canvas.manager.set_window_title("iLiDAR Live RGB-D Stream")
-        self._im_rgb = None
-        self._im_depth = None
-        plt.show(block=False)
+        try:
+            import cv2  # type: ignore[import-not-found]
 
-    def update(self, frame: RGBDFrame) -> bool:
+            self._cv2 = cv2
+            cv2.namedWindow(self.WINDOW_TITLE, cv2.WINDOW_NORMAL)
+        except ImportError:
+            import matplotlib.pyplot as plt
+
+            self._plt = plt
+            plt.ion()
+            self._fig, ax = plt.subplots(figsize=(9, 6))
+            if self._fig.canvas.manager is not None:
+                self._fig.canvas.manager.set_window_title(self.WINDOW_TITLE)
+            ax.axis("off")
+            self._ax = ax
+            self._fig.tight_layout(pad=0)
+            plt.show(block=False)
+
+    def render(self, frame: RGBDFrame, fps: float) -> bool:
+        canvas_rgb = _compose_preview_canvas(frame, fps)
+        dh, dw = frame.depth.shape
+        center_d = float(frame.depth[dh // 2, dw // 2])
+
+        if self._cv2 is not None:
+            cv2 = self._cv2
+            bgr = cv2.cvtColor(canvas_rgb, cv2.COLOR_RGB2BGR)
+            hud = f"#{frame.frame_id}  {fps:.1f} FPS  Center: {center_d:.2f}m"
+            cv2.putText(
+                bgr, hud, (16, 32), cv2.FONT_HERSHEY_SIMPLEX, 0.75, (0, 255, 128), 2, cv2.LINE_AA
+            )
+            cv2.imshow(self.WINDOW_TITLE, bgr)
+            key = cv2.waitKey(1) & 0xFF
+            if key in (27, ord("q"), ord("Q")):
+                return False
+            if cv2.getWindowProperty(self.WINDOW_TITLE, cv2.WND_PROP_VISIBLE) < 1:
+                return False
+            return True
+
+        assert self._plt is not None and self._fig is not None
         if not self._plt.fignum_exists(self._fig.number):
             return False
-        view = frame.upright()
-        if self._im_rgb is None:
-            self._im_rgb = self._ax_rgb.imshow(view.rgb)
-            self._ax_rgb.set_title("RGB")
-            self._ax_rgb.axis("off")
-            self._im_depth = self._ax_depth.imshow(
-                view.depth, cmap="plasma", vmin=0.1, vmax=5.0, interpolation="nearest"
-            )
-            self._ax_depth.set_title("LiDAR Depth (m)")
-            self._ax_depth.axis("off")
-            self._fig.colorbar(self._im_depth, ax=self._ax_depth, fraction=0.046, pad=0.04)
-            self._fig.tight_layout()
+        if self._im is None:
+            self._im = self._ax.imshow(canvas_rgb)
         else:
-            self._im_rgb.set_data(view.rgb)
-            self._im_depth.set_data(view.depth)
-
+            self._im.set_data(canvas_rgb)
         self._fig.canvas.draw_idle()
         self._plt.pause(0.001)
         return True
 
+    def pump_idle(self) -> bool:
+        if self._cv2 is not None:
+            key = self._cv2.waitKey(5) & 0xFF
+            if key in (27, ord("q"), ord("Q")):
+                return False
+            if self._cv2.getWindowProperty(self.WINDOW_TITLE, self._cv2.WND_PROP_VISIBLE) < 1:
+                return False
+            return True
+        if self._plt is not None and self._fig is not None:
+            if not self._plt.fignum_exists(self._fig.number):
+                return False
+            self._plt.pause(0.005)
+        return True
+
     def close(self) -> None:
-        self._plt.close(self._fig)
+        if self._cv2 is not None:
+            self._cv2.destroyAllWindows()
+        elif self._plt is not None and self._fig is not None:
+            self._plt.close(self._fig)
 
 
 def _run_stream(
@@ -62,11 +136,107 @@ def _run_stream(
     preview: bool,
 ) -> int:
     recorder = SessionRecorder(record_dir) if record_dir else None
-    viewer = _LivePreview() if preview else None
+
+    if not preview:
+        return _run_headless(stream_obj, recorder, record_dir, max_frames)
+
+    # Decoupled receiver thread + latest-frame mailbox so GUI never stalls TCP recv
+    lock = threading.Lock()
+    latest_frame: RGBDFrame | None = None
+    latest_fps: float = 0.0
+    stop_event = threading.Event()
+    worker_error: list[BaseException] = []
+
+    def _receiver_loop() -> None:
+        nonlocal latest_frame, latest_fps
+        count = 0
+        window_start = time.monotonic()
+        window_frames = 0
+        try:
+            with stream_obj as s:
+                print(f"Connected to {s.host or 'peer'}:{s.port} — streaming...")
+                for frame in s:
+                    if stop_event.is_set():
+                        break
+                    if recorder is not None:
+                        recorder.write_session(s.session_info)
+                        recorder.write_frame(frame)
+
+                    count += 1
+                    window_frames += 1
+                    now = time.monotonic()
+                    elapsed = now - window_start
+                    if elapsed >= 0.5:
+                        fps_val = window_frames / elapsed
+                        window_start = now
+                        window_frames = 0
+                        valid = frame.depth[np.isfinite(frame.depth) & (frame.depth > 0)]
+                        d_min = float(valid.min()) if valid.size else 0.0
+                        d_max = float(valid.max()) if valid.size else 0.0
+                        print(
+                            f"[{count:06d}] RGB={frame.rgb.shape[1]}x{frame.rgb.shape[0]} "
+                            f"Depth={frame.depth.shape[1]}x{frame.depth.shape[0]} "
+                            f"range=[{d_min:.2f}m..{d_max:.2f}m] fps={fps_val:.1f}"
+                        )
+                    else:
+                        fps_val = latest_fps
+
+                    with lock:
+                        latest_frame = frame
+                        latest_fps = fps_val
+
+                    if max_frames is not None and count >= max_frames:
+                        break
+        except BaseException as exc:  # noqa: BLE001
+            if not stop_event.is_set():
+                worker_error.append(exc)
+        finally:
+            stop_event.set()
+
+    worker = threading.Thread(target=_receiver_loop, daemon=True)
+    worker.start()
+
+    viewer = _LivePreview()
+    last_rendered_id = -1
+    try:
+        while not stop_event.is_set():
+            with lock:
+                frame_to_draw = latest_frame
+                fps_to_draw = latest_fps
+            if frame_to_draw is not None and frame_to_draw.frame_id != last_rendered_id:
+                last_rendered_id = frame_to_draw.frame_id
+                if not viewer.render(frame_to_draw, fps_to_draw):
+                    stop_event.set()
+                    break
+            else:
+                if not viewer.pump_idle():
+                    stop_event.set()
+                    break
+    except KeyboardInterrupt:
+        print("\nStopped by user.")
+    finally:
+        stop_event.set()
+        stream_obj.close()
+        viewer.close()
+        worker.join(timeout=1.5)
+
+    if worker_error and not isinstance(worker_error[0], KeyboardInterrupt):
+        raise worker_error[0]
+
+    if recorder is not None and record_dir is not None:
+        print(f"Saved {recorder.frames_written} frames to {Path(record_dir).resolve()}")
+    return 0
+
+
+def _run_headless(
+    stream_obj: LiDARStream,
+    recorder: SessionRecorder | None,
+    record_dir: str | None,
+    max_frames: int | None,
+) -> int:
     count = 0
     window_start = time.monotonic()
     window_frames = 0
-
     try:
         with stream_obj as s:
             print(f"Connected to {s.host or 'peer'}:{s.port} — waiting for RGB-D frames...")
@@ -74,9 +244,6 @@ def _run_stream(
                 if recorder is not None:
                     recorder.write_session(s.session_info)
                     recorder.write_frame(frame)
-
-                if viewer is not None and not viewer.update(frame):
-                    break
 
                 count += 1
                 window_frames += 1
@@ -102,11 +269,8 @@ def _run_stream(
                     break
     except KeyboardInterrupt:
         print("\nStopped by user.")
-    finally:
-        if viewer is not None:
-            viewer.close()
 
-    if recorder is not None:
+    if recorder is not None and record_dir is not None:
         print(f"Saved {recorder.frames_written} frames to {Path(record_dir).resolve()}")
     return 0
 
@@ -171,7 +335,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Connecting to {args.host}:{args.port}...")
         else:
             s = LiDARStream(port=args.port, mode="auto", timeout=args.timeout)
-            print("Searching USB (127.0.0.1) and Bonjour LAN...")
+            print("Searching Bonjour LAN and USB (127.0.0.1)...")
         return _run_stream(s, args.record, args.max_frames, args.preview)
 
     if args.command == "listen":
