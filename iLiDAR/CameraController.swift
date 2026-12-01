@@ -1,316 +1,432 @@
-/*
-See the LICENSE.txt file for this sample’s licensing information.
-
-Abstract:
-An object that configures and manages the capture pipeline to stream video and LiDAR depth data.
-*/
-
-// Modified by Bo Liang in 2024.
-
-import Foundation
 import AVFoundation
+import CoreMedia
+import CoreVideo
+import Foundation
 import Metal
+import QuartzCore
 import simd
 
-// MARK: - Protocols
 protocol CaptureDataReceiver: AnyObject {
     func onNewData(capturedData: CameraCapturedData)
-    func onNewPhotoData(capturedData: CameraCapturedData)
+    func onConfigurationError(_ message: String)
 }
 
-// MARK: - Camera Captured Data
-class CameraCapturedData {
-    
+final class CameraCapturedData {
     var depth: MTLTexture?
     var colorY: MTLTexture?
     var colorCbCr: MTLTexture?
-    var cameraIntrinsics: matrix_float3x3
-    var cameraReferenceDimensions: CGSize
 
-    init(depth: MTLTexture? = nil,
-         colorY: MTLTexture? = nil,
-         colorCbCr: MTLTexture? = nil,
-         cameraIntrinsics: matrix_float3x3 = matrix_float3x3(),
-         cameraReferenceDimensions: CGSize = .zero) {
-        
+    init(
+        depth: MTLTexture? = nil,
+        colorY: MTLTexture? = nil,
+        colorCbCr: MTLTexture? = nil
+    ) {
         self.depth = depth
         self.colorY = colorY
         self.colorCbCr = colorCbCr
-        self.cameraIntrinsics = cameraIntrinsics
-        self.cameraReferenceDimensions = cameraReferenceDimensions
     }
 }
 
-// MARK: - Camera Controller
-class CameraController: NSObject, ObservableObject {
-    
-    enum ConfigurationError: Error {
+final class CameraController: NSObject {
+    weak var delegate: CaptureDataReceiver?
+
+    private let videoQueue = DispatchQueue(label: "com.ilidar.capture", qos: .userInteractive)
+    private var textureCache: CVMetalTextureCache?
+
+    #if targetEnvironment(simulator)
+    private var simulatorTimer: DispatchSourceTimer?
+    private var simulatorPhase: Float = 0
+    #else
+    enum ConfigurationError: LocalizedError {
+        case cameraPermissionDenied
         case lidarDeviceUnavailable
         case requiredFormatUnavailable
-    }
-    
-    @Published var enableNetworkTransfer: Bool = false
-    @Published var eventName: String = ""
-    
-    // Transmission frequency control
-    var transmissionFrequency: Int = 4 { // Default 4 FPS
-        didSet {
-            print("🔄 Transmission frequency updated to: \(transmissionFrequency) FPS")
-        }
-    }
-    
-    // Simple transmission counter
-    private var transmissionCounter = 0
-    
-    // FPS control
-    private var frameTimeInterval: TimeInterval = 0.25 // Default 0.25 seconds per transmission (4 FPS)
-    private var lastTransmissionTime: TimeInterval = 0
-    
-    private let preferredWidthResolution = 1920
-    private var frameCounter = 0
-   
-    private var isConfigTransmitted = false
-    
-    private let videoQueue = DispatchQueue(label: "com.example.apple-samplecode.VideoQueue", qos: .userInteractive)
-    
-    private(set) var captureSession: AVCaptureSession!
-    
-    private var photoOutput: AVCapturePhotoOutput!
-    private var depthDataOutput: AVCaptureDepthDataOutput!
-    private var videoDataOutput: AVCaptureVideoDataOutput!
-    private var outputVideoSync: AVCaptureDataOutputSynchronizer!
-    
-    private var textureCache: CVMetalTextureCache!
-    
-    weak var delegate: CaptureDataReceiver?
-    
-    var isFilteringEnabled = false {
-        didSet {
-            depthDataOutput.isFilteringEnabled = isFilteringEnabled
-        }
-    }
-    
-    override init() {
-        
-        // Create a texture cache to hold sample buffer textures.
-        CVMetalTextureCacheCreate(kCFAllocatorDefault,
-                                  nil,
-                                  MetalEnvironment.shared.metalDevice,
-                                  nil,
-                                  &textureCache)
-        
-        super.init()
-        
-        do {
-            try setupSession()
-        } catch {
-            fatalError("Unable to configure the capture session.")
-        }
-    }
-    
-    func toggleNetworkTransfer() {
-        eventName = DataStorage.shared.eventName()
-        print("A new record event begins")
-        enableNetworkTransfer.toggle()
-        
-        // Reset transmission statistics
-        if enableNetworkTransfer {
-            frameCounter = 0
-            // transmissionStats = TransmissionStats() // Removed as per edit hint
-            print("🔄 Reset frame counter and transmission stats")
-        }
-    }
-    
-    private func setupSession() throws {
-        captureSession = AVCaptureSession()
-        captureSession.sessionPreset = .inputPriority
 
-        // Configure the capture session.
-        captureSession.beginConfiguration()
-        
-        try setupCaptureInput()
-        setupCaptureOutputs()
-        
-        // Finalize the capture session configuration.
-        captureSession.commitConfiguration()
+        var errorDescription: String? {
+            switch self {
+            case .cameraPermissionDenied:
+                return "Camera access is denied. Enable Camera access in Settings > iLiDAR."
+            case .lidarDeviceUnavailable:
+                return "LiDAR rear camera is unavailable on this device (requires iPhone Pro / iPad Pro)."
+            case .requiredFormatUnavailable:
+                return "Required 1920x1440 RGB + Float16 LiDAR depth format is unavailable."
+            }
+        }
     }
-    
-    private func setupCaptureInput() throws {
-        // Look up the LiDAR camera.
+
+    let captureSession = AVCaptureSession()
+    private let preferredWidthResolution: Int32 = 1920
+    private let sessionQueue = DispatchQueue(label: "com.ilidar.session", qos: .userInitiated)
+    private var isSessionConfigured = false
+    private var depthDataOutput: AVCaptureDepthDataOutput?
+    private var videoDataOutput: AVCaptureVideoDataOutput?
+    private var outputVideoSync: AVCaptureDataOutputSynchronizer?
+    #endif
+
+    private let transport: StreamTransport
+    private let encoder = FrameEncoder()
+
+    // Stream configuration (updated atomically via lock)
+    private let configLock = NSLock()
+    private var _isStreamingEnabled: Bool = true
+    private var _targetFPS: Int = 15
+    private var _rgbResolution: RGBResolution = .w960
+    private var _jpegQuality: Float = 0.45
+    private var _isFilteringEnabled: Bool = true
+
+    private var frameCounter: UInt64 = 0
+    private var lastTransmissionTime: TimeInterval = 0
+
+    var isFilteringEnabled: Bool {
+        get { configLock.withLock { _isFilteringEnabled } }
+        set {
+            configLock.withLock { _isFilteringEnabled = newValue }
+            #if !targetEnvironment(simulator)
+            sessionQueue.async { [weak self] in
+                self?.depthDataOutput?.isFilteringEnabled = newValue
+            }
+            #endif
+        }
+    }
+
+    func updateStreamConfig(enabled: Bool, targetFPS: Int, rgbResolution: RGBResolution, jpegQuality: Float) {
+        configLock.withLock {
+            _isStreamingEnabled = enabled
+            _targetFPS = max(1, min(30, targetFPS))
+            _rgbResolution = rgbResolution
+            _jpegQuality = max(0.1, min(0.95, jpegQuality))
+        }
+    }
+
+    init(transport: StreamTransport) {
+        self.transport = transport
+        super.init()
+
+        CVMetalTextureCacheCreate(
+            kCFAllocatorDefault,
+            nil,
+            MetalEnvironment.shared.metalDevice,
+            nil,
+            &textureCache
+        )
+    }
+
+    func startStream() {
+        #if targetEnvironment(simulator)
+        startSimulatorStream()
+        #else
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .authorized:
+            configureAndStartOnSessionQueue()
+        case .notDetermined:
+            AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
+                guard let self else { return }
+                if granted {
+                    self.configureAndStartOnSessionQueue()
+                } else {
+                    self.reportError(ConfigurationError.cameraPermissionDenied)
+                }
+            }
+        case .denied, .restricted:
+            reportError(ConfigurationError.cameraPermissionDenied)
+        @unknown default:
+            reportError(ConfigurationError.cameraPermissionDenied)
+        }
+        #endif
+    }
+
+    func stopStream() {
+        #if targetEnvironment(simulator)
+        videoQueue.async { [weak self] in
+            self?.simulatorTimer?.cancel()
+            self?.simulatorTimer = nil
+        }
+        #else
+        sessionQueue.async { [weak self] in
+            guard let self, self.captureSession.isRunning else { return }
+            self.captureSession.stopRunning()
+        }
+        #endif
+    }
+
+    fileprivate func processCapturedPair(
+        colorBuffer: CVPixelBuffer,
+        depthBuffer: CVPixelBuffer,
+        intrinsics: matrix_float3x3,
+        referenceDimensions: CGSize,
+        timestampNs: UInt64
+    ) {
+        if let cache = textureCache {
+            let captured = CameraCapturedData(
+                depth: depthBuffer.texture(withFormat: .r16Float, planeIndex: 0, addToCache: cache),
+                colorY: colorBuffer.texture(withFormat: .r8Unorm, planeIndex: 0, addToCache: cache),
+                colorCbCr: colorBuffer.texture(withFormat: .rg8Unorm, planeIndex: 1, addToCache: cache)
+            )
+            delegate?.onNewData(capturedData: captured)
+        }
+
+        let (streamingEnabled, fps, rgbRes, jpegQuality, smoothed) = configLock.withLock {
+            (_isStreamingEnabled, _targetFPS, _rgbResolution, _jpegQuality, _isFilteringEnabled)
+        }
+        guard streamingEnabled else { return }
+
+        let now = CACurrentMediaTime()
+        if fps < 30 {
+            let minInterval = (1.0 / Double(fps)) * 0.92
+            guard now - lastTransmissionTime >= minInterval else { return }
+        }
+
+        guard transport.tryAcquireSendSlot() else { return }
+        lastTransmissionTime = now
+        frameCounter &+= 1
+        let currentFrameID = frameCounter
+
+        encoder.encodeAsync(
+            frameID: currentFrameID,
+            timestampNs: timestampNs,
+            colorBuffer: colorBuffer,
+            depthBuffer: depthBuffer,
+            intrinsics: intrinsics,
+            referenceDimensions: referenceDimensions,
+            rgbResolution: rgbRes,
+            jpegQuality: jpegQuality,
+            depthSmoothed: smoothed
+        ) { [weak self] packet in
+            guard let self else { return }
+            if let packet {
+                self.transport.sendEncodedPacket(packet)
+            } else {
+                self.transport.releaseSendSlot()
+            }
+        }
+    }
+}
+
+#if !targetEnvironment(simulator)
+extension CameraController: AVCaptureDataOutputSynchronizerDelegate {
+    fileprivate func configureAndStartOnSessionQueue() {
+        sessionQueue.async { [weak self] in
+            guard let self else { return }
+            if !self.isSessionConfigured {
+                do {
+                    try self.setupSession()
+                    self.isSessionConfigured = true
+                } catch {
+                    self.reportError(error)
+                    return
+                }
+            }
+            if !self.captureSession.isRunning {
+                self.captureSession.startRunning()
+            }
+        }
+    }
+
+    fileprivate func reportError(_ error: Error) {
+        let message = error.localizedDescription
+        DispatchQueue.main.async { [weak self] in
+            self?.delegate?.onConfigurationError(message)
+        }
+    }
+
+    private func setupSession() throws {
+        captureSession.sessionPreset = .inputPriority
+        captureSession.beginConfiguration()
+        defer { captureSession.commitConfiguration() }
+
         guard let device = AVCaptureDevice.default(.builtInLiDARDepthCamera, for: .video, position: .back) else {
             throw ConfigurationError.lidarDeviceUnavailable
         }
-        
-        // Find a match that outputs video data in the format the app's custom Metal views require.
-        guard let format = (device.formats.last { format in
-            format.formatDescription.dimensions.width == preferredWidthResolution &&
-            format.formatDescription.mediaSubType.rawValue == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange &&
-            !format.isVideoBinned &&
-            !format.supportedDepthDataFormats.isEmpty
-        }) else {
-            throw ConfigurationError.requiredFormatUnavailable
-        }
-        
-        // Find a match that outputs depth data in the format the app's custom Metal views require.
-        guard let depthFormat = (format.supportedDepthDataFormats.last { depthFormat in
-            depthFormat.formatDescription.mediaSubType.rawValue == kCVPixelFormatType_DepthFloat16
-        }) else {
-            throw ConfigurationError.requiredFormatUnavailable
-        }
-        
-        // Begin the device configuration.
-        try device.lockForConfiguration()
 
-        // Configure the device and depth formats.
+        let matchingFormats = device.formats.filter { candidate in
+            candidate.formatDescription.dimensions.width == preferredWidthResolution &&
+            candidate.formatDescription.mediaSubType.rawValue == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange &&
+            !candidate.supportedDepthDataFormats.isEmpty
+        }
+        guard let format = (matchingFormats.last { !$0.isVideoBinned } ?? matchingFormats.last),
+              let depthFormat = (format.supportedDepthDataFormats.last { candidate in
+                  candidate.formatDescription.mediaSubType.rawValue == kCVPixelFormatType_DepthFloat16
+              }) else {
+            throw ConfigurationError.requiredFormatUnavailable
+        }
+
+        try device.lockForConfiguration()
         device.activeFormat = format
         device.activeDepthDataFormat = depthFormat
-
-        // Finish the device configuration.
         device.unlockForConfiguration()
-        
-        print("Selected video format: \(device.activeFormat)")
-        print("Selected depth format: \(String(describing: device.activeDepthDataFormat))")
-        
-        // Add a device input to the capture session.
+
         let deviceInput = try AVCaptureDeviceInput(device: device)
+        guard captureSession.canAddInput(deviceInput) else {
+            throw ConfigurationError.requiredFormatUnavailable
+        }
         captureSession.addInput(deviceInput)
-    }
-    
-    private func setupCaptureOutputs() {
-        // Create an object to output video sample buffers.
-        videoDataOutput = AVCaptureVideoDataOutput()
-        captureSession.addOutput(videoDataOutput)
-        
-        // Create an object to output depth data.
-        depthDataOutput = AVCaptureDepthDataOutput()
-        depthDataOutput.isFilteringEnabled = isFilteringEnabled
-        captureSession.addOutput(depthDataOutput)
 
-        // Create an object to synchronize the delivery of depth and video data.
-        outputVideoSync = AVCaptureDataOutputSynchronizer(dataOutputs: [depthDataOutput, videoDataOutput])
-        outputVideoSync.setDelegate(self, queue: videoQueue)
-
-        // Enable camera intrinsics matrix delivery.
-        guard let outputConnection = videoDataOutput.connection(with: .video) else { return }
-        if outputConnection.isCameraIntrinsicMatrixDeliverySupported {
-            outputConnection.isCameraIntrinsicMatrixDeliveryEnabled = true
+        let videoOut = AVCaptureVideoDataOutput()
+        videoOut.videoSettings = [
+            kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange)
+        ]
+        videoOut.alwaysDiscardsLateVideoFrames = true
+        guard captureSession.canAddOutput(videoOut) else {
+            throw ConfigurationError.requiredFormatUnavailable
         }
-        
-        // Create an object to output photos.
-        photoOutput = AVCapturePhotoOutput()
-        photoOutput.maxPhotoQualityPrioritization = .quality
-        captureSession.addOutput(photoOutput)
+        captureSession.addOutput(videoOut)
+        self.videoDataOutput = videoOut
 
-        // Enable delivery of depth data after adding the output to the capture session.
-        photoOutput.isDepthDataDeliveryEnabled = true
+        let depthOut = AVCaptureDepthDataOutput()
+        depthOut.alwaysDiscardsLateDepthData = true
+        depthOut.isFilteringEnabled = isFilteringEnabled
+        guard captureSession.canAddOutput(depthOut) else {
+            throw ConfigurationError.requiredFormatUnavailable
+        }
+        captureSession.addOutput(depthOut)
+        self.depthDataOutput = depthOut
+
+        let sync = AVCaptureDataOutputSynchronizer(dataOutputs: [depthOut, videoOut])
+        sync.setDelegate(self, queue: videoQueue)
+        self.outputVideoSync = sync
+
+        if let connection = videoOut.connection(with: .video),
+           connection.isCameraIntrinsicMatrixDeliverySupported {
+            connection.isCameraIntrinsicMatrixDeliveryEnabled = true
+        }
     }
-    
-    func startStream() {
-        captureSession.startRunning()
-    }
-    
-    func stopStream() {
-        captureSession.stopRunning()
+
+    func dataOutputSynchronizer(
+        _ synchronizer: AVCaptureDataOutputSynchronizer,
+        didOutput synchronizedDataCollection: AVCaptureSynchronizedDataCollection
+    ) {
+        guard let depthOut = depthDataOutput,
+              let videoOut = videoDataOutput,
+              let syncedDepth = synchronizedDataCollection.synchronizedData(for: depthOut) as? AVCaptureSynchronizedDepthData,
+              !syncedDepth.depthDataWasDropped,
+              let syncedVideo = synchronizedDataCollection.synchronizedData(for: videoOut) as? AVCaptureSynchronizedSampleBufferData,
+              !syncedVideo.sampleBufferWasDropped,
+              let colorBuffer = syncedVideo.sampleBuffer.imageBuffer,
+              let calibration = syncedDepth.depthData.cameraCalibrationData else {
+            return
+        }
+
+        let depthData = CVPixelBufferGetPixelFormatType(syncedDepth.depthData.depthDataMap) == kCVPixelFormatType_DepthFloat16
+            ? syncedDepth.depthData
+            : syncedDepth.depthData.converting(toDepthDataType: kCVPixelFormatType_DepthFloat16)
+
+        let ptsSeconds = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(syncedVideo.sampleBuffer))
+        let timestampNs: UInt64 = (ptsSeconds.isFinite && ptsSeconds > 0)
+            ? UInt64(ptsSeconds * 1_000_000_000.0)
+            : DispatchTime.now().uptimeNanoseconds
+
+        processCapturedPair(
+            colorBuffer: colorBuffer,
+            depthBuffer: depthData.depthDataMap,
+            intrinsics: calibration.intrinsicMatrix,
+            referenceDimensions: calibration.intrinsicMatrixReferenceDimensions,
+            timestampNs: timestampNs
+        )
     }
 }
-
-// MARK: Output Synchronizer Delegate
-extension CameraController: AVCaptureDataOutputSynchronizerDelegate {
-    
-    func dataOutputSynchronizer(_ synchronizer: AVCaptureDataOutputSynchronizer,
-                                didOutput synchronizedDataCollection: AVCaptureSynchronizedDataCollection) {
-        // Retrieve the synchronized depth and sample buffer container objects.
-        guard let syncedDepthData = synchronizedDataCollection.synchronizedData(for: depthDataOutput) as? AVCaptureSynchronizedDepthData,
-              let syncedVideoData = synchronizedDataCollection.synchronizedData(for: videoDataOutput) as? AVCaptureSynchronizedSampleBufferData else { return }
-        
-        guard let pixelBuffer = syncedVideoData.sampleBuffer.imageBuffer,
-              let cameraCalibrationData = syncedDepthData.depthData.cameraCalibrationData else { return }
-        
-        let data = CameraCapturedData(depth: syncedDepthData.depthData.depthDataMap.texture(withFormat: .r16Float, planeIndex: 0, addToCache: textureCache),
-                                      colorY: pixelBuffer.texture(withFormat: .r8Unorm, planeIndex: 0, addToCache: textureCache),
-                                      colorCbCr: pixelBuffer.texture(withFormat: .rg8Unorm, planeIndex: 1, addToCache: textureCache),
-                                      cameraIntrinsics: cameraCalibrationData.intrinsicMatrix,
-                                      cameraReferenceDimensions: cameraCalibrationData.intrinsicMatrixReferenceDimensions)
-        
-
-        
-        frameCounter += 1
-
-        if self.enableNetworkTransfer{
-            // Reset frame counter only when it reaches maximum value (99999999 for 8-digit format)
-            if frameCounter > 99999999 {
-                frameCounter = 1
+#else
+extension CameraController {
+    fileprivate func startSimulatorStream() {
+        videoQueue.async { [weak self] in
+            guard let self, self.simulatorTimer == nil else { return }
+            let timer = DispatchSource.makeTimerSource(queue: self.videoQueue)
+            timer.schedule(deadline: .now(), repeating: .milliseconds(33))
+            timer.setEventHandler { [weak self] in
+                self?.emitSyntheticFrame()
             }
-            
-            // Use time-based FPS control
-            let currentTime = CACurrentMediaTime()
-            if transmissionFrequency > 0 {
-                frameTimeInterval = 1.0 / Double(transmissionFrequency)
+            self.simulatorTimer = timer
+            timer.resume()
+        }
+    }
+
+    private func emitSyntheticFrame() {
+        let rgbW = 640
+        let rgbH = 480
+        let depthW = 320
+        let depthH = 240
+        let attrs: [CFString: Any] = [kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary]
+
+        var colorBuf: CVPixelBuffer?
+        var depthBuf: CVPixelBuffer?
+        guard CVPixelBufferCreate(
+            kCFAllocatorDefault, rgbW, rgbH,
+            kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+            attrs as CFDictionary, &colorBuf
+        ) == kCVReturnSuccess,
+        CVPixelBufferCreate(
+            kCFAllocatorDefault, depthW, depthH,
+            kCVPixelFormatType_DepthFloat16,
+            attrs as CFDictionary, &depthBuf
+        ) == kCVReturnSuccess,
+        let colorBuffer = colorBuf,
+        let depthBuffer = depthBuf else {
+            return
+        }
+
+        simulatorPhase += 0.08
+        let phase = simulatorPhase
+
+        CVPixelBufferLockBaseAddress(colorBuffer, [])
+        if let yBase = CVPixelBufferGetBaseAddressOfPlane(colorBuffer, 0)?.assumingMemoryBound(to: UInt8.self),
+           let uvBase = CVPixelBufferGetBaseAddressOfPlane(colorBuffer, 1)?.assumingMemoryBound(to: UInt8.self) {
+            let yBpr = CVPixelBufferGetBytesPerRowOfPlane(colorBuffer, 0)
+            let uvBpr = CVPixelBufferGetBytesPerRowOfPlane(colorBuffer, 1)
+            let shift = Int(sinf(phase) * 40.0 + 40.0)
+            for y in 0..<rgbH {
+                let row = yBase.advanced(by: y * yBpr)
+                for x in 0..<rgbW {
+                    row[x] = UInt8(clamping: 40 + ((x + shift) * 180) / rgbW)
+                }
             }
-            
-            if currentTime - lastTransmissionTime >= frameTimeInterval {
-                let fileName = "\(eventName)_\(DataStorage.shared.frameName(frameCounter: frameCounter))"
-                let convertedDepth = syncedDepthData.depthData.converting(toDepthDataType: kCVPixelFormatType_DepthFloat16).depthDataMap
-                DataStorage.shared.transmitFrame(imageData: pixelBuffer, depthData: convertedDepth, fileName: fileName)
-                
-                transmissionCounter += 1
-                lastTransmissionTime = currentTime
-                
-                // Only output detailed logs in debug mode
-                #if DEBUG
-                print("✅ Transmitting frame \(frameCounter) at \(transmissionFrequency) FPS (total: \(transmissionCounter))")
-                #endif
-            }
-            
-            if !self.isConfigTransmitted {
-                DataStorage.shared.transmitConfig(calibrationData: cameraCalibrationData, fileName: eventName)
-                print("Camera parameter transmitted.")
-                self.isConfigTransmitted = true
+            for y in 0..<(rgbH / 2) {
+                let row = uvBase.advanced(by: y * uvBpr)
+                for x in 0..<(rgbW / 2) {
+                    row[x * 2] = UInt8(clamping: 96 + (y * 96) / (rgbH / 2))
+                    row[x * 2 + 1] = UInt8(clamping: 160 - (x * 96) / (rgbW / 2))
+                }
             }
         }
-        
-        delegate?.onNewData(capturedData: data)
-    }
-}
+        CVPixelBufferUnlockBaseAddress(colorBuffer, [])
 
-// MARK: Photo Capture Delegate
-extension CameraController: AVCapturePhotoCaptureDelegate {
-    
-    func capturePhoto() {
-        var photoSettings: AVCapturePhotoSettings
-        if  photoOutput.availablePhotoPixelFormatTypes.contains(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange) {
-            photoSettings = AVCapturePhotoSettings(format: [
-                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
-            ])
-        } else {
-            photoSettings = AVCapturePhotoSettings()
+        CVPixelBufferLockBaseAddress(depthBuffer, [])
+        if let dBase = CVPixelBufferGetBaseAddress(depthBuffer) {
+            let dBpr = CVPixelBufferGetBytesPerRow(depthBuffer)
+            for y in 0..<depthH {
+                let row = dBase.advanced(by: y * dBpr).assumingMemoryBound(to: UInt16.self)
+                let ny = (Float(y) / Float(depthH)) * 2.0 - 1.0
+                for x in 0..<depthW {
+                    let nx = (Float(x) / Float(depthW)) * 2.0 - 1.0
+                    let r2 = nx * nx + ny * ny
+                    let wave = 0.35 * cosf(r2 * 5.0 - phase * 1.5)
+                    let meters = max(0.4, 1.8 + 0.9 * r2 + wave)
+                    row[x] = Self.float32ToFloat16Bits(meters)
+                }
+            }
         }
-        
-        // Capture depth data with this photo capture.
-        photoSettings.isDepthDataDeliveryEnabled = true
-        photoOutput.capturePhoto(with: photoSettings, delegate: self)
+        CVPixelBufferUnlockBaseAddress(depthBuffer, [])
+
+        let intrinsics = matrix_float3x3(
+            SIMD3<Float>(480.0, 0, 0),
+            SIMD3<Float>(0, 480.0, 0),
+            SIMD3<Float>(320.0, 240.0, 1.0)
+        )
+        processCapturedPair(
+            colorBuffer: colorBuffer,
+            depthBuffer: depthBuffer,
+            intrinsics: intrinsics,
+            referenceDimensions: CGSize(width: rgbW, height: rgbH),
+            timestampNs: DispatchTime.now().uptimeNanoseconds
+        )
     }
-    
-    func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
-        
-        // Retrieve the image and depth data.
-        guard let pixelBuffer = photo.pixelBuffer,
-              let depthData = photo.depthData,
-              let cameraCalibrationData = depthData.cameraCalibrationData else { return }
-        
-        // Stop the stream until the user returns to streaming mode.
-        stopStream()
-        
-        // Convert the depth data to the expected format.
-        let convertedDepth = depthData.converting(toDepthDataType: kCVPixelFormatType_DepthFloat16)
-        
-        // Package the captured data.
-        let data = CameraCapturedData(depth: convertedDepth.depthDataMap.texture(withFormat: .r16Float, planeIndex: 0, addToCache: textureCache),
-                                      colorY: pixelBuffer.texture(withFormat: .r8Unorm, planeIndex: 0, addToCache: textureCache),
-                                      colorCbCr: pixelBuffer.texture(withFormat: .rg8Unorm, planeIndex: 1, addToCache: textureCache),
-                                      cameraIntrinsics: cameraCalibrationData.intrinsicMatrix,
-                                      cameraReferenceDimensions: cameraCalibrationData.intrinsicMatrixReferenceDimensions)
-        
-        delegate?.onNewPhotoData(capturedData: data)
+
+    private static func float32ToFloat16Bits(_ value: Float) -> UInt16 {
+        let bits = value.bitPattern
+        let sign = UInt16((bits >> 16) & 0x8000)
+        let exp = Int((bits >> 23) & 0xFF) - 127 + 15
+        let mantissa = bits & 0x007F_FFFF
+        if exp <= 0 { return sign }
+        if exp >= 31 { return sign | 0x7C00 }
+        return sign | (UInt16(exp) << 10) | UInt16(mantissa >> 13)
     }
 }
+#endif

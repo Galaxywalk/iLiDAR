@@ -1,27 +1,23 @@
-# See LICENSE folder for this sample’s licensing information.
-#
-# Apple sample code gitignore configuration.
-
-# Finder
+# macOS / Xcode
 .DS_Store
-
-# More data than examples
-*.bin
-*.jpg
-*.png
-*.csv
-
-# Xcode - User files
+DerivedData/
+build/
 xcuserdata/
-
 **/*.xcodeproj/project.xcworkspace/*
 !**/*.xcodeproj/project.xcworkspace/xcshareddata
-
 **/*.xcodeproj/project.xcworkspace/xcshareddata/*
 !**/*.xcodeproj/project.xcworkspace/xcshareddata/WorkspaceSettings.xcsettings
 
-**/*.playground/playground.xcworkspace/*
-!**/*.playground/playground.xcworkspace/xcshareddata
+# Python & Test Artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+Server/*.egg-info/
+dist/
+.pytest_cache/
+.ruff_cache/
+.venv/
 
-**/*.playground/playground.xcworkspace/xcshareddata/*
-!**/*.playground/playground.xcworkspace/xcshareddata/WorkspaceSettings.xcsettings
+# Recorded Data
+uploads/
+recordings/
