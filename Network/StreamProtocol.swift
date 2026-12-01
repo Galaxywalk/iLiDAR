@@ -17,6 +17,8 @@ enum StreamProtocol {
         let rawValue: UInt16
         static let depthDeltaShuffleLZ4 = FrameFlags(rawValue: 1 << 0)
         static let depthSmoothed = FrameFlags(rawValue: 1 << 1)
+        static let rgbHEVC = FrameFlags(rawValue: 1 << 2)
+        static let rgbKeyframe = FrameFlags(rawValue: 1 << 3)
     }
 
     static func encodeSessionInfo(deviceName: String, sessionID: String) -> Data {
@@ -47,11 +49,19 @@ enum StreamProtocol {
         depthHeight: UInt16,
         kRGB: SIMD4<Float>,
         kDepth: SIMD4<Float>,
-        jpegData: Data,
+        rgbData: Data,
+        rgbIsHEVC: Bool,
+        rgbIsKeyframe: Bool,
         rawDepthData: Data,
         depthSmoothed: Bool
     ) -> Data {
         var flags: FrameFlags = depthSmoothed ? [.depthSmoothed] : []
+        if rgbIsHEVC {
+            flags.insert(.rgbHEVC)
+            if rgbIsKeyframe {
+                flags.insert(.rgbKeyframe)
+            }
+        }
         let depthPayload: Data
         if let compressed = deltaShuffleCompressLZ4(rawDepthData) {
             depthPayload = compressed
@@ -60,7 +70,7 @@ enum StreamProtocol {
             depthPayload = rawDepthData
         }
 
-        let payloadLength = jpegData.count + depthPayload.count
+        let payloadLength = rgbData.count + depthPayload.count
         var packet = Data(capacity: envelopeSize + frameHeaderSize + payloadLength)
 
         appendEnvelope(
@@ -88,10 +98,10 @@ enum StreamProtocol {
         packet.appendFloat32BE(kDepth.z)
         packet.appendFloat32BE(kDepth.w)
 
-        packet.appendUInt32BE(UInt32(jpegData.count))
+        packet.appendUInt32BE(UInt32(rgbData.count))
         packet.appendUInt32BE(UInt32(depthPayload.count))
 
-        packet.append(jpegData)
+        packet.append(rgbData)
         packet.append(depthPayload)
         return packet
     }

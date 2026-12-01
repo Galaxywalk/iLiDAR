@@ -90,17 +90,26 @@ final class CameraController: NSObject {
     }
 
     func updateStreamConfig(enabled: Bool, targetFPS: Int, rgbResolution: RGBResolution, jpegQuality: Float) {
-        configLock.withLock {
+        let resumed = configLock.withLock { () -> Bool in
+            let wasDisabled = !_isStreamingEnabled && enabled
             _isStreamingEnabled = enabled
             _targetFPS = max(1, min(30, targetFPS))
             _rgbResolution = rgbResolution
             _jpegQuality = max(0.1, min(0.95, jpegQuality))
+            return wasDisabled
+        }
+        if resumed {
+            encoder.requestKeyframe()
         }
     }
 
     init(transport: StreamTransport) {
         self.transport = transport
         super.init()
+
+        transport.onPeerConnected = { [weak self] in
+            self?.encoder.requestKeyframe()
+        }
 
         CVMetalTextureCacheCreate(
             kCFAllocatorDefault,
@@ -165,7 +174,7 @@ final class CameraController: NSObject {
             delegate?.onNewData(capturedData: captured)
         }
 
-        let (streamingEnabled, fps, rgbRes, jpegQuality, smoothed) = configLock.withLock {
+        let (streamingEnabled, fps, rgbRes, quality, smoothed) = configLock.withLock {
             (_isStreamingEnabled, _targetFPS, _rgbResolution, _jpegQuality, _isFilteringEnabled)
         }
         guard streamingEnabled else { return }
@@ -189,7 +198,8 @@ final class CameraController: NSObject {
             intrinsics: intrinsics,
             referenceDimensions: referenceDimensions,
             rgbResolution: rgbRes,
-            jpegQuality: jpegQuality,
+            targetFPS: fps,
+            quality: quality,
             depthSmoothed: smoothed
         ) { [weak self] packet in
             guard let self else { return }

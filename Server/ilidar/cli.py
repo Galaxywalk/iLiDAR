@@ -13,6 +13,7 @@ from PIL import Image
 
 from .protocol import RGBDFrame
 from .stream import DEFAULT_PORT, LiDARStream, SessionRecorder, discover_devices, load_recording
+from .usbmux import USBMuxError, list_usb_devices
 
 
 def _colorize_depth_turbo(
@@ -301,7 +302,12 @@ def main(argv: list[str] | None = None) -> int:
 
     p_connect = sub.add_parser("connect", help="Pull stream from iPhone (USB or Wi-Fi)")
     p_connect.add_argument("host", nargs="?", default=None, help="iPhone IP (omit for auto/USB)")
-    p_connect.add_argument("--usb", action="store_true", help="Connect via localhost iproxy tunnel")
+    p_connect.add_argument(
+        "--usb", action="store_true", help="Connect over USB via native usbmuxd (no iproxy needed)"
+    )
+    p_connect.add_argument(
+        "--serial", default=None, help="Optional iPhone UDID/serial prefix for USB selection"
+    )
     p_connect.add_argument("--port", type=int, default=DEFAULT_PORT)
     p_connect.add_argument("--timeout", type=float, default=5.0)
     p_connect.add_argument("--preview", action="store_true", help="Open live RGB-D preview window")
@@ -316,7 +322,7 @@ def main(argv: list[str] | None = None) -> int:
     p_listen.add_argument("--record", default=None, help="Directory to record .npz frames")
     p_listen.add_argument("--max-frames", type=int, default=None)
 
-    p_disc = sub.add_parser("discover", help="Scan LAN for iLiDAR devices via Bonjour")
+    p_disc = sub.add_parser("discover", help="Scan USB (usbmuxd) and LAN (Bonjour) for iPhones")
     p_disc.add_argument("--timeout", type=float, default=3.0)
 
     p_replay = sub.add_parser("replay", help="Inspect a recorded session directory")
@@ -325,12 +331,18 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.command == "discover":
-        devices = discover_devices(timeout=args.timeout)
-        if not devices:
-            print("No iLiDAR devices discovered on local network.")
+        try:
+            usb_devs = list_usb_devices(timeout=1.0)
+        except USBMuxError:
+            usb_devs = []
+        lan_devs = discover_devices(timeout=args.timeout)
+        if not usb_devs and not lan_devs:
+            print("No iLiDAR devices discovered over USB or local network.")
             return 1
-        for dev in devices:
-            print(f"{dev.name}\t{dev.host}:{dev.port}")
+        for udev in usb_devs:
+            print(f"[USB]\t{udev.serial or udev.device_id}\t(device_id={udev.device_id})")
+        for dev in lan_devs:
+            print(f"[Wi-Fi]\t{dev.name}\t{dev.host}:{dev.port}")
         return 0
 
     if args.command == "replay":
@@ -348,14 +360,16 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "connect":
         if args.usb:
-            s = LiDARStream.usb(port=args.port, timeout=args.timeout)
-            print(f"Connecting over USB (127.0.0.1:{args.port})...")
+            s = LiDARStream.usb(port=args.port, serial=args.serial, timeout=args.timeout)
+            print(f"Connecting over native USB (usbmuxd, port {args.port})...")
         elif args.host:
             s = LiDARStream(host=args.host, port=args.port, mode="connect", timeout=args.timeout)
             print(f"Connecting to {args.host}:{args.port}...")
         else:
-            s = LiDARStream(port=args.port, mode="auto", timeout=args.timeout)
-            print("Searching Bonjour LAN and USB (127.0.0.1)...")
+            s = LiDARStream(
+                port=args.port, mode="auto", serial=args.serial, timeout=args.timeout
+            )
+            print("Searching USB (usbmuxd), Bonjour Wi-Fi, and localhost...")
         return _run_stream(s, args.record, args.max_frames, args.preview)
 
     if args.command == "listen":

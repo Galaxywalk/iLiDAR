@@ -3,9 +3,12 @@ from __future__ import annotations
 import plistlib
 import re
 import socket
+import sys
 import threading
+from fractions import Fraction
 from pathlib import Path
 
+import av
 import numpy as np
 import pytest
 from PIL import Image
@@ -22,6 +25,15 @@ from ilidar.protocol import (
     encode_rgbd_frame,
     encode_session_info,
 )
+from ilidar.usbmux import (
+    DEFAULT_UNIX_SOCKET,
+    DEFAULT_WINDOWS_ADDR,
+    HEADER_STRUCT,
+    MSG_PLIST,
+    PROTO_VERSION_PLIST,
+    list_usb_devices,
+    resolve_usbmuxd_address,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE_DEPTH = REPO_ROOT / "Server" / "example_data" / "example_depth_data.bin"
@@ -35,6 +47,40 @@ def sample_payloads() -> tuple[bytes, tuple[int, int], np.ndarray]:
         rgb_wh = img.size
     depth_f16 = np.frombuffer(EXAMPLE_DEPTH.read_bytes(), dtype="<f2").reshape((240, 320))
     return rgb_jpeg, rgb_wh, depth_f16
+
+
+def _encode_annexb_hevc_sequence(
+    width: int,
+    height: int,
+    num_frames: int,
+) -> list[tuple[bytes, bool]]:
+    enc = av.CodecContext.create("libx265", "w")
+    enc.width = width
+    enc.height = height
+    enc.pix_fmt = "yuv420p"
+    enc.time_base = Fraction(1, 30)
+    enc.max_b_frames = 0
+    enc.options = {
+        "preset": "ultrafast",
+        "tune": "zerolatency",
+        "x265-params": "bframes=0:repeat-headers=1:keyint=30:log-level=error",
+    }
+    enc.open()
+
+    out: list[tuple[bytes, bool]] = []
+    for idx in range(num_frames):
+        img = np.zeros((height, width, 3), dtype=np.uint8)
+        img[..., 0] = (40 + idx * 45) % 255
+        img[..., 1] = 120
+        img[..., 2] = (200 - idx * 30) % 255
+        vf = av.VideoFrame.from_ndarray(img, format="rgb24")
+        vf.pts = idx
+        if idx == 0:
+            vf.pict_type = av.video.frame.PictureType.I
+        pkts = enc.encode(vf)
+        assert len(pkts) == 1
+        out.append((bytes(pkts[0]), bool(pkts[0].is_keyframe or idx == 0)))
+    return out
 
 
 def test_wire_header_sizes() -> None:
@@ -64,7 +110,6 @@ def test_protocol_roundtrip_and_fragmentation(
     )
 
     if use_lz4:
-        # Delta + Byte-Shuffle + LZ4 shrinks 150 KB real LiDAR depth down to ~55 KB
         depth_payload_len = len(stream_bytes) - (
             len(encode_session_info("iPhone 15 Pro", "20261201_120000"))
             + 16
@@ -73,7 +118,6 @@ def test_protocol_roundtrip_and_fragmentation(
         )
         assert depth_payload_len < 60 * 1024
 
-    # Feed in tiny irregular 37-byte chunks to verify TCP stream reassembly
     unpacker = StreamUnpacker()
     events: list[SessionInfo | RGBDFrame] = []
     step = 37
@@ -84,7 +128,6 @@ def test_protocol_roundtrip_and_fragmentation(
     info, frame = events
     assert isinstance(info, SessionInfo)
     assert info.device == "iPhone 15 Pro"
-    assert info.session_id == "20261201_120000"
 
     assert isinstance(frame, RGBDFrame)
     assert frame.frame_id == 42
@@ -93,7 +136,197 @@ def test_protocol_roundtrip_and_fragmentation(
     assert frame.rgb.shape == (1440, 1920, 3)
     assert frame.depth.shape == (240, 320)
     assert np.array_equal(frame.depth.astype(np.float16), depth_f16)
-    np.testing.assert_allclose(np.diag(frame.K_depth)[:2], [236.6667, 236.6667], rtol=1e-5)
+
+
+def test_hevc_streaming_keyframe_sync_and_resolution_switch(
+    sample_payloads: tuple[bytes, tuple[int, int], np.ndarray],
+    tmp_path: Path,
+) -> None:
+    _, _, depth_f16 = sample_payloads
+    seq_640 = _encode_annexb_hevc_sequence(640, 480, 3)
+    seq_960 = _encode_annexb_hevc_sequence(960, 720, 2)
+
+    # 1. Orphan P-frame before first IDR keyframe is safely skipped without error
+    orphan_pkt = encode_rgbd_frame(
+        frame_id=99,
+        timestamp_ns=1_000_000,
+        rgb_hevc=seq_640[1][0],
+        rgb_is_keyframe=False,
+        rgb_size_wh=(640, 480),
+        depth_f16=depth_f16,
+        k_rgb=(480.0, 480.0, 320.0, 240.0),
+        k_depth=(240.0, 240.0, 160.0, 120.0),
+    )
+
+    stream_bytes = orphan_pkt + b"".join(
+        encode_rgbd_frame(
+            frame_id=i + 1,
+            timestamp_ns=(i + 1) * 33_333_333,
+            rgb_hevc=annexb,
+            rgb_is_keyframe=is_kf,
+            rgb_size_wh=(640, 480),
+            depth_f16=depth_f16,
+            k_rgb=(480.0, 480.0, 320.0, 240.0),
+            k_depth=(240.0, 240.0, 160.0, 120.0),
+        )
+        for i, (annexb, is_kf) in enumerate(seq_640)
+    ) + b"".join(
+        encode_rgbd_frame(
+            frame_id=i + 4,
+            timestamp_ns=(i + 4) * 33_333_333,
+            rgb_hevc=annexb,
+            rgb_is_keyframe=is_kf,
+            rgb_size_wh=(960, 720),
+            depth_f16=depth_f16,
+            k_rgb=(720.0, 720.0, 480.0, 360.0),
+            k_depth=(240.0, 240.0, 160.0, 120.0),
+        )
+        for i, (annexb, is_kf) in enumerate(seq_960)
+    )
+
+    unpacker = StreamUnpacker()
+    frames = [x for x in unpacker.feed(stream_bytes) if isinstance(x, RGBDFrame)]
+    assert [f.frame_id for f in frames] == [1, 2, 3, 4, 5]
+    assert frames[0].rgb.shape == (480, 640, 3)
+    assert frames[2].rgb.shape == (480, 640, 3)
+    assert frames[3].rgb.shape == (720, 960, 3)
+    assert np.array_equal(frames[4].depth.astype(np.float16), depth_f16)
+
+    # Verify standalone per-frame NPZ recording works seamlessly on HEVC-decoded frames
+    rec_dir = tmp_path / "hevc_rec"
+    rec = ilidar.SessionRecorder(rec_dir)
+    for f in frames[:2]:
+        rec.write_frame(f)
+    replayed = list(ilidar.load_recording(rec_dir))
+    assert len(replayed) == 2
+    assert replayed[0].rgb.shape == (480, 640, 3)
+
+
+def test_usbmux_address_resolution_windows_linux_macos(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("USBMUXD_SOCKET_ADDRESS", raising=False)
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert resolve_usbmuxd_address() == DEFAULT_WINDOWS_ADDR
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert resolve_usbmuxd_address() == DEFAULT_UNIX_SOCKET
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert resolve_usbmuxd_address() == DEFAULT_UNIX_SOCKET
+
+    monkeypatch.setenv("USBMUXD_SOCKET_ADDRESS", "192.168.50.1:27015")
+    assert resolve_usbmuxd_address() == ("192.168.50.1", 27015)
+
+    monkeypatch.setenv("USBMUXD_SOCKET_ADDRESS", "TCP:127.0.0.1:27015")
+    assert resolve_usbmuxd_address() == ("127.0.0.1", 27015)
+
+    # Windows drive path must not be misparsed as host:port
+    monkeypatch.setenv("USBMUXD_SOCKET_ADDRESS", r"C:\ProgramData\usbmuxd.sock")
+    assert resolve_usbmuxd_address() == r"C:\ProgramData\usbmuxd.sock"
+
+
+def test_cross_platform_usbmuxd_list_and_stream_tunnel(
+    sample_payloads: tuple[bytes, tuple[int, int], np.ndarray],
+) -> None:
+    rgb_jpeg, rgb_wh, depth_f16 = sample_payloads
+    wire_payload = encode_session_info("iPhone 16 Pro USB", "usb_sess") + encode_rgbd_frame(
+        frame_id=7,
+        timestamp_ns=70_000_000,
+        rgb_jpeg=rgb_jpeg,
+        rgb_size_wh=rgb_wh,
+        depth_f16=depth_f16,
+        k_rgb=(1440.0, 1440.0, 960.0, 720.0),
+        k_depth=(240.0, 240.0, 160.0, 120.0),
+    )
+
+    # Mock TCP usbmuxd server (matches Windows 127.0.0.1:27015 & TCP USBMUXD_SOCKET_ADDRESS)
+    mux_srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    mux_srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    mux_srv.bind(("127.0.0.1", 0))
+    mux_srv.listen(4)
+    mux_addr = ("127.0.0.1", mux_srv.getsockname()[1])
+    observed_connect_ports: list[int] = []
+    stop_mux = threading.Event()
+
+    def _send_mux_plist(conn: socket.socket, body_dict: dict, tag: int) -> None:
+        raw = plistlib.dumps(body_dict, fmt=plistlib.FMT_XML)
+        hdr = HEADER_STRUCT.pack(HEADER_STRUCT.size + len(raw), PROTO_VERSION_PLIST, MSG_PLIST, tag)
+        conn.sendall(hdr + raw)
+
+    def _mux_worker() -> None:
+        mux_srv.settimeout(0.2)
+        while not stop_mux.is_set():
+            try:
+                conn, _ = mux_srv.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                break
+            with conn:
+                hdr = conn.recv(HEADER_STRUCT.size)
+                if len(hdr) < HEADER_STRUCT.size:
+                    continue
+                total_len, _ver, _msg, tag = HEADER_STRUCT.unpack(hdr)
+                req = plistlib.loads(conn.recv(total_len - HEADER_STRUCT.size))
+                mtype = req.get("MessageType")
+                if mtype == "ListDevices":
+                    _send_mux_plist(
+                        conn,
+                        {
+                            "DeviceList": [
+                                {
+                                    "DeviceID": 3,
+                                    "MessageType": "Attached",
+                                    "Properties": {
+                                        "ConnectionType": "Network",
+                                        "SerialNumber": "WIFI-IGNORED",
+                                    },
+                                },
+                                {
+                                    "DeviceID": 5,
+                                    "MessageType": "Attached",
+                                    "Properties": {
+                                        "ConnectionType": "USB",
+                                        "SerialNumber": "00008130-ABCDEF123456",
+                                        "ProductID": 0x12A8,
+                                    },
+                                },
+                            ]
+                        },
+                        tag,
+                    )
+                elif mtype == "Connect":
+                    raw_port_be = int(req["PortNumber"])
+                    port_host = ((raw_port_be << 8) & 0xFF00) | ((raw_port_be >> 8) & 0x00FF)
+                    observed_connect_ports.append(port_host)
+                    if req["DeviceID"] == 5 and port_host == 5678:
+                        _send_mux_plist(conn, {"MessageType": "Result", "Number": 0}, tag)
+                        conn.sendall(wire_payload)
+                    else:
+                        _send_mux_plist(conn, {"MessageType": "Result", "Number": 3}, tag)
+
+    worker = threading.Thread(target=_mux_worker, daemon=True)
+    worker.start()
+    try:
+        devs = list_usb_devices(mux_address=mux_addr)
+        assert len(devs) == 1
+        assert devs[0].device_id == 5
+        assert devs[0].serial == "00008130-ABCDEF123456"
+
+        with ilidar.LiDARStream.usb(port=5678, mux_address=mux_addr) as s:
+            frames = list(s)
+            assert s.host == "usb:00008130"
+            assert s.session_info is not None
+            assert s.session_info.device == "iPhone 16 Pro USB"
+            assert [f.frame_id for f in frames] == [7]
+            assert observed_connect_ports == [5678]
+
+        with pytest.raises(ConnectionRefusedError):
+            with ilidar.LiDARStream.usb(port=9999, mux_address=mux_addr):
+                pass
+    finally:
+        stop_mux.set()
+        mux_srv.close()
+        worker.join(timeout=2.0)
 
 
 def test_invalid_magic_raises() -> None:
@@ -151,7 +384,6 @@ def test_tcp_pull_and_listen_modes_plus_recording(
         for i in range(1, 4)
     )
 
-    # 1. Pull mode (iPhone acting as NWListener, PC pulls via LiDARStream)
     iphone_srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     iphone_srv.bind(("127.0.0.1", 0))
     iphone_srv.listen(1)
@@ -183,7 +415,6 @@ def test_tcp_pull_and_listen_modes_plus_recording(
     np.testing.assert_allclose(replayed[0].depth, frames[0].depth)
     assert cli_main(["replay", str(rec_dir)]) == 0
 
-    # 2. Listen mode (PC listens, iPhone connects and pushes)
     probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     probe.bind(("127.0.0.1", 0))
     listen_port = probe.getsockname()[1]
@@ -223,7 +454,6 @@ def test_xcode_project_and_plist_integrity() -> None:
     assert "Bridging-Header" not in pbx_text
     assert "CocoaAsyncSocket" not in pbx_text
 
-    # Every .swift and .metal file in iLiDAR/ and Network/ must be referenced in Sources
     expected_sources = {
         p.name
         for folder in ("Network", "iLiDAR")

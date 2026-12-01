@@ -9,6 +9,7 @@ from .stream import (
     load_recording,
     stream,
 )
+from .usbmux import USBMuxDevice, USBMuxError, list_usb_devices
 
 __all__ = [
     "DiscoveredDevice",
@@ -19,9 +20,12 @@ __all__ = [
     "RGBDFrame",
     "SessionInfo",
     "SessionRecorder",
+    "USBMuxDevice",
+    "USBMuxError",
     "discover_devices",
+    "list_usb_devices",
     "load_recording",
     "stream",
 ]
 
-__version__ = "2.0.0"
+__version__ = "2.1.0"

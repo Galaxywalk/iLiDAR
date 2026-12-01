@@ -96,6 +96,8 @@ final class StreamTransport: ObservableObject {
     private var activeConnection: NWConnection?
     private let deviceName: String
 
+    var onPeerConnected: (() -> Void)?
+
     private var statsWindowStart: TimeInterval = CACurrentMediaTime()
     private var statsFramesSent: Int = 0
     private var statsBytesSent: Int = 0
@@ -369,6 +371,7 @@ final class StreamTransport: ObservableObject {
             guard let self, self.activeConnection === connection else { return }
             switch newState {
             case .ready:
+                self.onPeerConnected?()
                 self.setSocketReady(true)
                 self.resetTelemetryOnQueue()
                 self.publishState(.connected(peer: peerLabel))

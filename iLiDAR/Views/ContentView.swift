@@ -286,7 +286,7 @@ private struct SettingsSheet: View {
                     HStack(spacing: 8) {
                         Image(systemName: "cable.connector")
                             .foregroundColor(.secondary)
-                        Text(verbatim: "USB: iproxy \(portStr) \(portStr) → ilidar connect --usb")
+                        Text(verbatim: "USB: ilidar connect --usb (plug & play)")
                             .font(.caption.monospaced())
                             .foregroundColor(.secondary)
                     }
@@ -402,7 +402,7 @@ private struct SettingsSheet: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Text("RGB JPEG Quality")
+                    Text("RGB Video Quality")
                     Spacer()
                     Text(verbatim: String(format: "%.2f", manager.jpegQuality))
                         .monospacedDigit()

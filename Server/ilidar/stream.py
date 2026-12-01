@@ -1,4 +1,4 @@
-"""Real-time TCP streaming, Bonjour/mDNS discovery, and NPZ session recording."""
+"""Real-time TCP & native usbmuxd USB streaming, Bonjour discovery, and NPZ recording."""
 
 from __future__ import annotations
 
@@ -16,6 +16,12 @@ from PIL import Image
 from zeroconf import IPVersion, ServiceBrowser, ServiceInfo, ServiceListener, Zeroconf
 
 from .protocol import RGBDFrame, SessionInfo, StreamUnpacker
+from .usbmux import (
+    MuxAddress,
+    USBMuxError,
+    connect_usb_device,
+    format_usb_troubleshooting,
+)
 
 BONJOUR_TYPE = "_ilidar._tcp.local."
 DEFAULT_PORT = 5678
@@ -129,7 +135,7 @@ def _detect_lan_ipv4() -> str | None:
 
 
 class LiDARStream:
-    """Iterable RGB-D frame stream supporting USB, auto-discovery, direct IP, and listen modes."""
+    """Iterable RGB-D frame stream supporting plug-and-play USB, Bonjour Wi-Fi, IP, and listen."""
 
     def __init__(
         self,
@@ -137,16 +143,20 @@ class LiDARStream:
         port: int = DEFAULT_PORT,
         *,
         mode: Literal["auto", "connect", "usb", "listen"] = "auto",
+        serial: str | None = None,
         timeout: float = 5.0,
         advertise: bool = True,
+        mux_address: MuxAddress | None = None,
     ) -> None:
         if host is not None and mode == "auto":
             mode = "connect"
         self.host = host
         self.port = port
         self.mode = mode
+        self.serial = serial
         self.timeout = timeout
         self.advertise = advertise
+        self.mux_address = mux_address
         self.session_info: SessionInfo | None = None
 
         self._conn: socket.socket | None = None
@@ -154,9 +164,22 @@ class LiDARStream:
         self._advertiser: _BonjourAdvertiser | None = None
 
     @classmethod
-    def usb(cls, port: int = DEFAULT_PORT, timeout: float = 5.0) -> LiDARStream:
-        """Connect over USB tunnel (`iproxy 5678 5678`)."""
-        return cls(host="127.0.0.1", port=port, mode="usb", timeout=timeout)
+    def usb(
+        cls,
+        port: int = DEFAULT_PORT,
+        *,
+        serial: str | None = None,
+        timeout: float = 5.0,
+        mux_address: MuxAddress | None = None,
+    ) -> LiDARStream:
+        """Connect directly over USB via native `usbmuxd` (macOS, Linux, and Windows)."""
+        return cls(
+            port=port,
+            mode="usb",
+            serial=serial,
+            timeout=timeout,
+            mux_address=mux_address,
+        )
 
     def __enter__(self) -> LiDARStream:
         self.open()
@@ -170,7 +193,7 @@ class LiDARStream:
             return
 
         if self.mode == "usb":
-            self._conn = self._dial("127.0.0.1", self.port, self.timeout)
+            self._conn = self._open_usb()
         elif self.mode == "connect":
             if not self.host:
                 raise ValueError("host is required when mode='connect'")
@@ -213,8 +236,51 @@ class LiDARStream:
                 else:
                     yield item
 
+    def _open_usb(self) -> socket.socket:
+        try:
+            conn, dev = connect_usb_device(
+                self.port,
+                serial=self.serial,
+                timeout=min(self.timeout, 2.5),
+                mux_address=self.mux_address,
+            )
+            short_id = dev.serial[:8] if dev.serial else str(dev.device_id)
+            self.host = f"usb:{short_id}"
+            return conn
+        except ConnectionRefusedError:
+            raise
+        except USBMuxError as mux_err:
+            if self.serial is not None or self.mux_address is not None:
+                msg = f"{mux_err}\n{format_usb_troubleshooting(self.port)}"
+                raise USBMuxError(msg) from mux_err
+
+        # Fallback for Xcode Simulator or manual localhost tunnel
+        try:
+            self.host = "127.0.0.1"
+            return self._dial("127.0.0.1", self.port, timeout=0.6)
+        except OSError as exc:
+            raise USBMuxError(format_usb_troubleshooting(self.port)) from exc
+
     def _open_auto(self) -> socket.socket:
-        # 1. Discover physical iPhone on LAN via Bonjour first
+        usb_refused: ConnectionRefusedError | None = None
+
+        # 1. Check plug-and-play USB via native usbmuxd first (sub-10ms local IPC)
+        try:
+            conn, dev = connect_usb_device(
+                self.port,
+                serial=self.serial,
+                timeout=0.3,
+                mux_address=self.mux_address,
+            )
+            short_id = dev.serial[:8] if dev.serial else str(dev.device_id)
+            self.host = f"usb:{short_id}"
+            return conn
+        except ConnectionRefusedError as exc:
+            usb_refused = exc
+        except OSError:
+            pass
+
+        # 2. Discover physical iPhone on LAN via Bonjour
         devices = discover_devices(timeout=min(self.timeout, 2.5), first_only=True)
         if devices:
             target = devices[0]
@@ -222,15 +288,18 @@ class LiDARStream:
             self.port = target.port
             return self._dial(target.host, target.port, self.timeout)
 
-        # 2. Fall back to local USB tunnel (iproxy / Simulator on 127.0.0.1)
+        # 3. Fall back to localhost (Xcode Simulator on 127.0.0.1)
         try:
             self.host = "127.0.0.1"
             return self._dial("127.0.0.1", self.port, timeout=0.5)
         except OSError:
             pass
 
+        if usb_refused is not None:
+            raise usb_refused
+
         raise TimeoutError(
-            f"No iLiDAR device found via Bonjour or USB (127.0.0.1:{self.port}) "
+            f"No iLiDAR device found via USB (usbmuxd), Bonjour Wi-Fi, or localhost:{self.port} "
             f"within {self.timeout:.1f}s. Pass the iPhone IP explicitly: `ilidar connect <IP>`."
         )
 
@@ -261,10 +330,11 @@ def stream(
     port: int = DEFAULT_PORT,
     *,
     mode: Literal["auto", "connect", "usb", "listen"] = "auto",
+    serial: str | None = None,
     timeout: float = 5.0,
 ) -> LiDARStream:
     """Convenience entrypoint: `with ilidar.stream() as s: for frame in s: ...`."""
-    return LiDARStream(host=host, port=port, mode=mode, timeout=timeout)
+    return LiDARStream(host=host, port=port, mode=mode, serial=serial, timeout=timeout)
 
 
 class SessionRecorder:

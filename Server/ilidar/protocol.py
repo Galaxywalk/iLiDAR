@@ -1,4 +1,4 @@
-"""ILDR v2 binary wire protocol encoder, decoder, and RGBDFrame data model."""
+"""ILDR v2 binary wire protocol encoder, decoder (HEVC + JPEG + LZ4), and RGBDFrame model."""
 
 from __future__ import annotations
 
@@ -8,9 +8,13 @@ import struct
 from dataclasses import dataclass
 from enum import IntEnum, IntFlag
 
+import av
+import av.logging
 import lz4.block
 import numpy as np
 from PIL import Image
+
+av.logging.set_level(av.logging.ERROR)
 
 MAGIC = b"ILDR"
 PROTOCOL_VERSION = 2
@@ -32,6 +36,8 @@ class FrameFlags(IntFlag):
     NONE = 0
     DEPTH_LZ4 = 1 << 0
     DEPTH_SMOOTHED = 1 << 1
+    RGB_HEVC = 1 << 2
+    RGB_KEYFRAME = 1 << 3
 
 
 @dataclass(slots=True, frozen=True)
@@ -117,6 +123,52 @@ class RGBDFrame:
         return points, colors
 
 
+class _HEVCDecoder:
+    """Low-latency stateful Annex-B H.265/HEVC decoder backed by PyAV (bundled FFmpeg)."""
+
+    def __init__(self) -> None:
+        self._ctx: av.CodecContext | None = None
+        self._size_wh: tuple[int, int] | None = None
+        self._synced: bool = False
+
+    def reset(self) -> None:
+        self._ctx = None
+        self._size_wh = None
+        self._synced = False
+
+    def decode(
+        self,
+        annexb_bytes: bytes,
+        width: int,
+        height: int,
+        is_keyframe: bool,
+    ) -> np.ndarray | None:
+        if is_keyframe and self._size_wh not in (None, (width, height)):
+            self.reset()
+
+        if not self._synced:
+            if not is_keyframe:
+                return None
+            self._synced = True
+
+        if self._ctx is None:
+            ctx = av.CodecContext.create("hevc", "r")
+            ctx.thread_type = "SLICE"
+            ctx.open()
+            self._ctx = ctx
+            self._size_wh = (width, height)
+
+        try:
+            frames = self._ctx.decode(av.Packet(annexb_bytes))
+        except av.AVError as exc:
+            self.reset()
+            raise ProtocolError(f"HEVC decode error: {exc}") from exc
+
+        if not frames:
+            return None
+        return frames[-1].to_ndarray(format="rgb24")
+
+
 def make_intrinsics_matrix(fx: float, fy: float, cx: float, cy: float) -> np.ndarray:
     return np.array(
         [[fx, 0.0, cx], [0.0, fy, cy], [0.0, 0.0, 1.0]],
@@ -167,7 +219,9 @@ def encode_rgbd_frame(
     *,
     frame_id: int,
     timestamp_ns: int,
-    rgb_jpeg: bytes,
+    rgb_jpeg: bytes = b"",
+    rgb_hevc: bytes | None = None,
+    rgb_is_keyframe: bool = True,
     rgb_size_wh: tuple[int, int],
     depth_f16: np.ndarray,
     k_rgb: tuple[float, float, float, float],
@@ -182,6 +236,14 @@ def encode_rgbd_frame(
     rgb_w, rgb_h = rgb_size_wh
 
     flags = FrameFlags.DEPTH_SMOOTHED if depth_smoothed else FrameFlags.NONE
+    if rgb_hevc is not None:
+        rgb_payload = rgb_hevc
+        flags |= FrameFlags.RGB_HEVC
+        if rgb_is_keyframe:
+            flags |= FrameFlags.RGB_KEYFRAME
+    else:
+        rgb_payload = rgb_jpeg
+
     compressed = delta_shuffle_compress_lz4(depth_f16) if use_lz4 else None
     if compressed is not None:
         depth_payload = compressed
@@ -198,7 +260,7 @@ def encode_rgbd_frame(
         depth_h,
         *k_rgb,
         *k_depth,
-        len(rgb_jpeg),
+        len(rgb_payload),
         len(depth_payload),
     )
     envelope = ENVELOPE_STRUCT.pack(
@@ -207,9 +269,9 @@ def encode_rgbd_frame(
         MsgType.RGBD_FRAME,
         int(flags),
         FRAME_HEADER_STRUCT.size,
-        len(rgb_jpeg) + len(depth_payload),
+        len(rgb_payload) + len(depth_payload),
     )
-    return envelope + frame_header + rgb_jpeg + depth_payload
+    return envelope + frame_header + rgb_payload + depth_payload
 
 
 def decode_rgbd_frame(
@@ -217,7 +279,8 @@ def decode_rgbd_frame(
     buf: bytes | bytearray,
     header_offset: int = 0,
     payload_len: int | None = None,
-) -> RGBDFrame:
+    hevc_decoder: _HEVCDecoder | None = None,
+) -> RGBDFrame | None:
     (
         frame_id,
         timestamp_ns,
@@ -262,8 +325,23 @@ def decode_rgbd_frame(
         depth_f16 = np.frombuffer(depth_bytes, dtype="<f2")
 
     depth = depth_f16.astype(np.float32).reshape((depth_h, depth_w))
-    with Image.open(io.BytesIO(rgb_bytes)) as img:
-        rgb = np.asarray(img.convert("RGB"), dtype=np.uint8)
+
+    if flags & FrameFlags.RGB_HEVC:
+        decoder = hevc_decoder if hevc_decoder is not None else _HEVCDecoder()
+        decoded_rgb = decoder.decode(
+            rgb_bytes,
+            rgb_w,
+            rgb_h,
+            is_keyframe=bool(flags & FrameFlags.RGB_KEYFRAME),
+        )
+        if decoded_rgb is None:
+            return None
+        rgb = decoded_rgb
+        saved_jpeg: bytes | None = None
+    else:
+        with Image.open(io.BytesIO(rgb_bytes)) as img:
+            rgb = np.asarray(img.convert("RGB"), dtype=np.uint8)
+        saved_jpeg = rgb_bytes
 
     if rgb.shape[0] != rgb_h or rgb.shape[1] != rgb_w:
         raise ProtocolError(
@@ -278,7 +356,7 @@ def decode_rgbd_frame(
         K_rgb=make_intrinsics_matrix(fx_r, fy_r, cx_r, cy_r),
         K_depth=make_intrinsics_matrix(fx_d, fy_d, cx_d, cy_d),
         depth_smoothed=bool(flags & FrameFlags.DEPTH_SMOOTHED),
-        rgb_jpeg=rgb_bytes,
+        rgb_jpeg=saved_jpeg,
     )
 
 
@@ -290,6 +368,7 @@ class StreamUnpacker:
     def __init__(self) -> None:
         self._buf = bytearray()
         self._pos = 0
+        self._hevc_decoder = _HEVCDecoder()
 
     def feed(self, chunk: bytes) -> list[SessionInfo | RGBDFrame]:
         if not chunk:
@@ -322,6 +401,7 @@ class StreamUnpacker:
             flags = FrameFlags(raw_flags)
 
             if msg_type == MsgType.SESSION_INFO:
+                self._hevc_decoder.reset()
                 meta = json.loads(self._buf[h_start:p_start].decode("utf-8"))
                 out.append(
                     SessionInfo(
@@ -333,7 +413,15 @@ class StreamUnpacker:
             elif msg_type == MsgType.RGBD_FRAME:
                 if header_len != FRAME_HEADER_STRUCT.size:
                     raise ProtocolError(f"Invalid RGBD header size: {header_len}")
-                out.append(decode_rgbd_frame(flags, self._buf, h_start, payload_len))
+                frame = decode_rgbd_frame(
+                    flags,
+                    self._buf,
+                    h_start,
+                    payload_len,
+                    hevc_decoder=self._hevc_decoder,
+                )
+                if frame is not None:
+                    out.append(frame)
 
             self._pos = p_end
 
