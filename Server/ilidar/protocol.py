@@ -154,6 +154,7 @@ class _HEVCDecoder:
         if self._ctx is None:
             ctx = av.CodecContext.create("hevc", "r")
             ctx.thread_type = "SLICE"
+            ctx.flags |= av.codec.context.Flags.low_delay
             ctx.open()
             self._ctx = ctx
             self._size_wh = (width, height)
@@ -162,7 +163,9 @@ class _HEVCDecoder:
             frames = self._ctx.decode(av.Packet(annexb_bytes))
         except av.AVError as exc:
             self.reset()
-            raise ProtocolError(f"HEVC decode error: {exc}") from exc
+            if is_keyframe:
+                raise ProtocolError(f"HEVC keyframe decode error: {exc}") from exc
+            return None
 
         if not frames:
             return None

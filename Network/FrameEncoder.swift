@@ -25,12 +25,32 @@ enum RGBResolution: Int, CaseIterable, Identifiable {
     }
 }
 
-final class FrameEncoder {
-    private final class EncodedSampleBox {
-        var payload: (data: Data, isKeyframe: Bool)?
+/// Guarantees that `StreamTransport` send-slot completion is invoked exactly once on every code path.
+private final class CompletionGate {
+    private let lock = NSLock()
+    private var handler: ((Data?) -> Void)?
+
+    init(_ handler: @escaping (Data?) -> Void) {
+        self.handler = handler
     }
 
+    func complete(_ data: Data?) {
+        let cb: ((Data?) -> Void)? = lock.withLock {
+            let current = handler
+            handler = nil
+            return current
+        }
+        cb?(data)
+    }
+
+    deinit {
+        handler?(nil)
+    }
+}
+
+final class FrameEncoder {
     private let encodeQueue = DispatchQueue(label: "com.ilidar.frame-encoder", qos: .userInitiated)
+    private let packetQueue = DispatchQueue(label: "com.ilidar.frame-packetizer", qos: .userInitiated)
     private let ciContext: CIContext
     private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
@@ -42,9 +62,10 @@ final class FrameEncoder {
     private var vtWidth: Int = 0
     private var vtHeight: Int = 0
     private var lastAppliedBitrate: Int = 0
-    private var lastAppliedFPS: Int = 0
+    private var lastBitrateUpdateTime: TimeInterval = 0
     private var lastPTSNs: Int64 = 0
     private var hevcUnavailable = false
+    private var resignObserver: NSObjectProtocol?
 
     init(metalDevice: MTLDevice = MetalEnvironment.shared.metalDevice) {
         self.ciContext = CIContext(
@@ -54,9 +75,24 @@ final class FrameEncoder {
                 .cacheIntermediates: false
             ]
         )
+
+        self.resignObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.willResignActiveNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.encodeQueue.async {
+                self.teardownHEVCSession()
+                self.requestKeyframe()
+            }
+        }
     }
 
     deinit {
+        if let resignObserver {
+            NotificationCenter.default.removeObserver(resignObserver)
+        }
         if let vtSession {
             VTCompressionSessionInvalidate(vtSession)
         }
@@ -84,7 +120,14 @@ final class FrameEncoder {
         depthSmoothed: Bool,
         completion: @escaping (Data?) -> Void
     ) {
-        encodeQueue.async { [self] in
+        let gate = CompletionGate(completion)
+
+        encodeQueue.async { [weak self] in
+            guard let self else {
+                gate.complete(nil)
+                return
+            }
+
             let srcWidth = CVPixelBufferGetWidth(colorBuffer)
             let srcHeight = CVPixelBufferGetHeight(colorBuffer)
             let rgbWidth = min(srcWidth, rgbResolution.rawValue)
@@ -95,40 +138,7 @@ final class FrameEncoder {
             let depthHeight = CVPixelBufferGetHeight(depthBuffer)
 
             guard let rawDepth = Self.extractFloat16Depth(from: depthBuffer) else {
-                completion(nil)
-                return
-            }
-
-            let rgbData: Data
-            let rgbIsHEVC: Bool
-            let rgbIsKeyframe: Bool
-
-            if let hevc = encodeHEVC(
-                from: colorBuffer,
-                srcWidth: srcWidth,
-                srcHeight: srcHeight,
-                dstWidth: rgbWidth,
-                dstHeight: rgbHeight,
-                timestampNs: timestampNs,
-                targetFPS: targetFPS,
-                quality: quality
-            ) {
-                rgbData = hevc.data
-                rgbIsHEVC = true
-                rgbIsKeyframe = hevc.isKeyframe
-            } else if let jpeg = encodeJPEG(
-                from: colorBuffer,
-                srcWidth: srcWidth,
-                srcHeight: srcHeight,
-                dstWidth: rgbWidth,
-                dstHeight: rgbHeight,
-                quality: quality
-            ) {
-                rgbData = jpeg
-                rgbIsHEVC = false
-                rgbIsKeyframe = true
-            } else {
-                completion(nil)
+                gate.complete(nil)
                 return
             }
 
@@ -145,38 +155,78 @@ final class FrameEncoder {
                 targetHeight: depthHeight
             )
 
-            let packet = StreamProtocol.encodeRGBDFrame(
+            if self.submitHEVCFrame(
+                colorBuffer: colorBuffer,
+                dstWidth: rgbWidth,
+                dstHeight: rgbHeight,
                 frameID: frameID,
                 timestampNs: timestampNs,
-                rgbWidth: UInt16(rgbWidth),
-                rgbHeight: UInt16(rgbHeight),
-                depthWidth: UInt16(depthWidth),
-                depthHeight: UInt16(depthHeight),
+                depthWidth: depthWidth,
+                depthHeight: depthHeight,
                 kRGB: kRGB,
                 kDepth: kDepth,
-                rgbData: rgbData,
-                rgbIsHEVC: rgbIsHEVC,
-                rgbIsKeyframe: rgbIsKeyframe,
-                rawDepthData: rawDepth,
-                depthSmoothed: depthSmoothed
-            )
-            completion(packet)
+                rawDepth: rawDepth,
+                targetFPS: targetFPS,
+                quality: quality,
+                depthSmoothed: depthSmoothed,
+                gate: gate
+            ) {
+                return
+            }
+
+            // Automatic JPEG fallback when HEVC encoder is unavailable (e.g., older Simulator)
+            guard let jpeg = self.encodeJPEG(
+                from: colorBuffer,
+                srcWidth: srcWidth,
+                srcHeight: srcHeight,
+                dstWidth: rgbWidth,
+                dstHeight: rgbHeight,
+                quality: quality
+            ) else {
+                gate.complete(nil)
+                return
+            }
+
+            self.packetQueue.async {
+                let packet = StreamProtocol.encodeRGBDFrame(
+                    frameID: frameID,
+                    timestampNs: timestampNs,
+                    rgbWidth: UInt16(rgbWidth),
+                    rgbHeight: UInt16(rgbHeight),
+                    depthWidth: UInt16(depthWidth),
+                    depthHeight: UInt16(depthHeight),
+                    kRGB: kRGB,
+                    kDepth: kDepth,
+                    rgbData: jpeg,
+                    rgbIsHEVC: false,
+                    rgbIsKeyframe: true,
+                    rawDepthData: rawDepth,
+                    depthSmoothed: depthSmoothed
+                )
+                gate.complete(packet)
+            }
         }
     }
 
-    // MARK: - Low-Latency Hardware VideoToolbox HEVC (Zero B-Frames)
+    // MARK: - Non-Blocking Low-Latency Hardware VideoToolbox HEVC
 
-    private func encodeHEVC(
-        from colorBuffer: CVPixelBuffer,
-        srcWidth: Int,
-        srcHeight: Int,
+    private func submitHEVCFrame(
+        colorBuffer: CVPixelBuffer,
         dstWidth: Int,
         dstHeight: Int,
+        frameID: UInt64,
         timestampNs: UInt64,
+        depthWidth: Int,
+        depthHeight: Int,
+        kRGB: SIMD4<Float>,
+        kDepth: SIMD4<Float>,
+        rawDepth: Data,
         targetFPS: Int,
-        quality: Float
-    ) -> (data: Data, isKeyframe: Bool)? {
-        guard !hevcUnavailable else { return nil }
+        quality: Float,
+        depthSmoothed: Bool,
+        gate: CompletionGate
+    ) -> Bool {
+        guard !hevcUnavailable else { return false }
         guard let session = ensureHEVCSession(
             width: dstWidth,
             height: dstHeight,
@@ -184,16 +234,18 @@ final class FrameEncoder {
             quality: quality
         ) else {
             hevcUnavailable = true
-            return nil
+            return false
         }
 
-        let inputBuffer: CVPixelBuffer
-        if srcWidth == dstWidth && srcHeight == dstHeight {
-            inputBuffer = colorBuffer
-        } else if let scaled = scalePixelBuffer(colorBuffer, width: dstWidth, height: dstHeight, session: session) {
-            inputBuffer = scaled
-        } else {
-            return nil
+        // Copy/scale into encoder's own pixel buffer pool immediately so AVCaptureSession's
+        // finite IOSurface camera pool is released in < 0.3 ms and never starves.
+        guard let encoderInput = copyOrScaleToPoolBuffer(
+            colorBuffer,
+            width: dstWidth,
+            height: dstHeight,
+            session: session
+        ) else {
+            return false
         }
 
         let forceKeyframe = keyframeLock.withLock { () -> Bool in
@@ -206,43 +258,82 @@ final class FrameEncoder {
         let monotonicNs = max(rawPts, lastPTSNs + 1_000_000)
         lastPTSNs = monotonicNs
         let pts = CMTime(value: monotonicNs, timescale: 1_000_000_000)
+        let duration = CMTime(value: 1, timescale: Int32(max(1, min(30, targetFPS))))
 
         var frameProps: CFDictionary?
         if forceKeyframe {
             frameProps = [kVTEncodeFrameOptionKey_ForceKeyFrame: kCFBooleanTrue] as CFDictionary
         }
 
-        let box = EncodedSampleBox()
         var infoFlags = VTEncodeInfoFlags()
         let status = VTCompressionSessionEncodeFrame(
             session,
-            imageBuffer: inputBuffer,
+            imageBuffer: encoderInput,
             presentationTimeStamp: pts,
-            duration: .invalid,
+            duration: duration,
             frameProperties: frameProps,
             infoFlagsOut: &infoFlags
-        ) { cbStatus, _, sampleBuffer in
-            guard cbStatus == noErr,
-                  let sampleBuffer,
-                  CMSampleBufferDataIsReady(sampleBuffer) else {
+        ) { [weak self] cbStatus, cbFlags, sampleBuffer in
+            guard cbStatus == noErr else {
+                self?.handleAsyncEncoderError(wasKeyframe: forceKeyframe)
+                gate.complete(nil)
                 return
             }
-            box.payload = Self.extractHEVCAnnexB(from: sampleBuffer)
+            guard !cbFlags.contains(.frameDropped),
+                  let sampleBuffer,
+                  CMSampleBufferDataIsReady(sampleBuffer),
+                  let hevc = Self.extractHEVCAnnexB(from: sampleBuffer) else {
+                if forceKeyframe {
+                    self?.requestKeyframe()
+                }
+                gate.complete(nil)
+                return
+            }
+
+            guard let self else {
+                gate.complete(nil)
+                return
+            }
+
+            self.packetQueue.async {
+                let packet = StreamProtocol.encodeRGBDFrame(
+                    frameID: frameID,
+                    timestampNs: timestampNs,
+                    rgbWidth: UInt16(dstWidth),
+                    rgbHeight: UInt16(dstHeight),
+                    depthWidth: UInt16(depthWidth),
+                    depthHeight: UInt16(depthHeight),
+                    kRGB: kRGB,
+                    kDepth: kDepth,
+                    rgbData: hevc.data,
+                    rgbIsHEVC: true,
+                    rgbIsKeyframe: hevc.isKeyframe,
+                    rawDepthData: rawDepth,
+                    depthSmoothed: depthSmoothed
+                )
+                gate.complete(packet)
+            }
         }
 
-        guard status == noErr else {
+        if status != noErr {
             if forceKeyframe {
                 requestKeyframe()
             }
             teardownHEVCSession()
-            return nil
+            gate.complete(nil)
         }
+        return true
+    }
 
-        VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: pts)
-        if box.payload == nil && forceKeyframe {
+    private func handleAsyncEncoderError(wasKeyframe: Bool) {
+        if wasKeyframe {
             requestKeyframe()
         }
-        return box.payload
+        encodeQueue.async { [weak self] in
+            guard let self else { return }
+            self.teardownHEVCSession()
+            self.requestKeyframe()
+        }
     }
 
     private func ensureHEVCSession(
@@ -252,7 +343,14 @@ final class FrameEncoder {
         quality: Float
     ) -> VTCompressionSession? {
         if let existing = vtSession, vtWidth == width, vtHeight == height {
-            applyDynamicRateControl(session: existing, width: width, height: height, targetFPS: targetFPS, quality: quality)
+            applyDynamicBitrateIfNeeded(
+                session: existing,
+                width: width,
+                height: height,
+                targetFPS: targetFPS,
+                quality: quality,
+                force: false
+            )
             return existing
         }
 
@@ -282,13 +380,23 @@ final class FrameEncoder {
             return nil
         }
 
+        let fps = max(1, min(30, targetFPS))
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_RealTime, value: kCFBooleanTrue)
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxFrameDelayCount, value: 0 as CFNumber)
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_HEVC_Main_AutoLevel)
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: fps as CFNumber)
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: 30 as CFNumber)
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, value: 2.0 as CFNumber)
 
-        applyDynamicRateControl(session: session, width: width, height: height, targetFPS: targetFPS, quality: quality)
+        applyDynamicBitrateIfNeeded(
+            session: session,
+            width: width,
+            height: height,
+            targetFPS: fps,
+            quality: quality,
+            force: true
+        )
         VTCompressionSessionPrepareToEncodeFrames(session)
 
         vtSession = session
@@ -298,25 +406,33 @@ final class FrameEncoder {
         return session
     }
 
-    private func applyDynamicRateControl(
+    private func applyDynamicBitrateIfNeeded(
         session: VTCompressionSession,
         width: Int,
         height: Int,
         targetFPS: Int,
-        quality: Float
+        quality: Float,
+        force: Bool
     ) {
+        let now = CACurrentMediaTime()
+        if !force && (now - lastBitrateUpdateTime) < 0.5 {
+            return
+        }
+
         let fps = max(1, min(30, targetFPS))
         let clampedQ = Double(max(0.2, min(0.9, quality)))
         let pixelScale = pow(Double(width * height) / Double(960 * 720), 0.75)
         let bpp = 0.04 + 0.18 * clampedQ
         let targetBitrate = max(250_000, Int(Double(960 * 720) * pixelScale * Double(fps) * bpp))
 
-        if abs(targetBitrate - lastAppliedBitrate) > 60_000 || fps != lastAppliedFPS {
-            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: fps as CFNumber)
+        let deltaRatio = Double(abs(targetBitrate - lastAppliedBitrate)) / Double(max(lastAppliedBitrate, 1))
+        if force || deltaRatio >= 0.20 {
             VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: targetBitrate as CFNumber)
-            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_Quality, value: clampedQ as CFNumber)
+            let byteLimitPerSec = Int(Double(targetBitrate) * 1.5 / 8.0)
+            let dataRateLimits = [byteLimitPerSec as NSNumber, 1.0 as NSNumber] as CFArray
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_DataRateLimits, value: dataRateLimits)
             lastAppliedBitrate = targetBitrate
-            lastAppliedFPS = fps
+            lastBitrateUpdateTime = now
         }
     }
 
@@ -328,10 +444,10 @@ final class FrameEncoder {
         vtWidth = 0
         vtHeight = 0
         lastAppliedBitrate = 0
-        lastAppliedFPS = 0
+        lastBitrateUpdateTime = 0
     }
 
-    private func scalePixelBuffer(
+    private func copyOrScaleToPoolBuffer(
         _ source: CVPixelBuffer,
         width: Int,
         height: Int,
@@ -373,8 +489,8 @@ final class FrameEncoder {
             return nil
         }
 
-        let isKeyframe: Bool = {
-            guard let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[CFString: Any]],
+        let attachmentIsSync: Bool = {
+            guard let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [NSDictionary],
                   let first = attachments.first else {
                 return true
             }
@@ -397,28 +513,6 @@ final class FrameEncoder {
         let totalBlockLen = CMBlockBufferGetDataLength(blockBuffer)
         guard totalBlockLen > 0 else { return nil }
 
-        let startCode: [UInt8] = [0x00, 0x00, 0x00, 0x01]
-        var annexB = Data(capacity: totalBlockLen + (isKeyframe ? 256 : 16))
-
-        if isKeyframe {
-            for idx in 0..<paramSetCount {
-                var ptr: UnsafePointer<UInt8>?
-                var size: Int = 0
-                let status = CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(
-                    formatDesc,
-                    parameterSetIndex: idx,
-                    parameterSetPointerOut: &ptr,
-                    parameterSetSizeOut: &size,
-                    parameterSetCountOut: nil,
-                    nalUnitHeaderLengthOut: nil
-                )
-                if status == noErr, let ptr, size > 0 {
-                    annexB.append(contentsOf: startCode)
-                    annexB.append(ptr, count: size)
-                }
-            }
-        }
-
         var rawBytes = Data(count: totalBlockLen)
         let copyStatus = rawBytes.withUnsafeMutableBytes { dstRaw -> OSStatus in
             guard let dstBase = dstRaw.baseAddress else { return -1 }
@@ -431,10 +525,14 @@ final class FrameEncoder {
         }
         guard copyStatus == kCMBlockBufferNoErr else { return nil }
 
+        let startCode: [UInt8] = [0x00, 0x00, 0x00, 0x01]
         let lenFieldSize = Int(nalHeaderLength)
-        var offset = 0
+        var containsIRAPSlice = false
+        var naluPayload = Data(capacity: totalBlockLen + 16)
+
         rawBytes.withUnsafeBytes { srcRaw in
             guard let bytes = srcRaw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+            var offset = 0
             while offset + lenFieldSize <= totalBlockLen {
                 var naluLen = 0
                 for i in 0..<lenFieldSize {
@@ -442,14 +540,41 @@ final class FrameEncoder {
                 }
                 offset += lenFieldSize
                 guard naluLen > 0, offset + naluLen <= totalBlockLen else { break }
-                annexB.append(contentsOf: startCode)
-                annexB.append(bytes.advanced(by: offset), count: naluLen)
+                let nalType = (bytes[offset] >> 1) & 0x3F
+                if (16...21).contains(nalType) {
+                    containsIRAPSlice = true
+                }
+                naluPayload.append(contentsOf: startCode)
+                naluPayload.append(bytes.advanced(by: offset), count: naluLen)
                 offset += naluLen
             }
         }
+        guard !naluPayload.isEmpty else { return nil }
 
-        guard !annexB.isEmpty else { return nil }
-        return (annexB, isKeyframe)
+        let isKeyframe = attachmentIsSync || containsIRAPSlice
+        if !isKeyframe {
+            return (naluPayload, false)
+        }
+
+        var annexB = Data(capacity: naluPayload.count + 256)
+        for idx in 0..<paramSetCount {
+            var ptr: UnsafePointer<UInt8>?
+            var size: Int = 0
+            let status = CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(
+                formatDesc,
+                parameterSetIndex: idx,
+                parameterSetPointerOut: &ptr,
+                parameterSetSizeOut: &size,
+                parameterSetCountOut: nil,
+                nalUnitHeaderLengthOut: nil
+            )
+            if status == noErr, let ptr, size > 0 {
+                annexB.append(contentsOf: startCode)
+                annexB.append(ptr, count: size)
+            }
+        }
+        annexB.append(naluPayload)
+        return (annexB, true)
     }
 
     // MARK: - JPEG Fallback (Simulator Compatibility)

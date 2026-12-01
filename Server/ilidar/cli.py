@@ -59,26 +59,35 @@ class _LivePreview:
         self._plt = None
         self._fig = None
         self._im = None
+        self._window_opened = False
 
         try:
             import cv2  # type: ignore[import-not-found]
 
             self._cv2 = cv2
-            cv2.namedWindow(self.WINDOW_TITLE, cv2.WINDOW_NORMAL)
         except ImportError:
             import matplotlib.pyplot as plt
 
             self._plt = plt
-            plt.ion()
-            self._fig, ax = plt.subplots(figsize=(9, 6))
+
+    def _ensure_open(self) -> None:
+        if self._window_opened:
+            return
+        self._window_opened = True
+        if self._cv2 is not None:
+            self._cv2.namedWindow(self.WINDOW_TITLE, self._cv2.WINDOW_NORMAL)
+        elif self._plt is not None:
+            self._plt.ion()
+            self._fig, ax = self._plt.subplots(figsize=(9, 6))
             if self._fig.canvas.manager is not None:
                 self._fig.canvas.manager.set_window_title(self.WINDOW_TITLE)
             ax.axis("off")
             self._ax = ax
             self._fig.tight_layout(pad=0)
-            plt.show(block=False)
+            self._plt.show(block=False)
 
     def render(self, frame: RGBDFrame, fps: float) -> bool:
+        self._ensure_open()
         canvas_rgb = _compose_preview_canvas(frame)
         dh, dw = frame.depth.shape
         center_d = float(frame.depth[dh // 2, dw // 2])
@@ -110,6 +119,9 @@ class _LivePreview:
         return True
 
     def pump_idle(self) -> bool:
+        if not self._window_opened:
+            time.sleep(0.01)
+            return True
         if self._cv2 is not None:
             key = self._cv2.waitKey(5) & 0xFF
             if key in (27, ord("q"), ord("Q")):
@@ -124,6 +136,8 @@ class _LivePreview:
         return True
 
     def close(self) -> None:
+        if not self._window_opened:
+            return
         if self._cv2 is not None:
             self._cv2.destroyAllWindows()
         elif self._plt is not None and self._fig is not None:

@@ -162,6 +162,7 @@ class LiDARStream:
         self._conn: socket.socket | None = None
         self._server_sock: socket.socket | None = None
         self._advertiser: _BonjourAdvertiser | None = None
+        self._closed: bool = False
 
     @classmethod
     def usb(
@@ -191,6 +192,7 @@ class LiDARStream:
     def open(self) -> None:
         if self._conn is not None:
             return
+        self._closed = False
 
         if self.mode == "usb":
             self._conn = self._open_usb()
@@ -206,10 +208,15 @@ class LiDARStream:
             raise ValueError(f"Unsupported stream mode: {self.mode!r}")
 
     def close(self) -> None:
+        self._closed = True
         if self._advertiser is not None:
             self._advertiser.stop()
             self._advertiser = None
         if self._conn is not None:
+            try:
+                self._conn.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
             try:
                 self._conn.close()
             except OSError:
@@ -225,15 +232,34 @@ class LiDARStream:
     def __iter__(self) -> Iterator[RGBDFrame]:
         self.open()
         assert self._conn is not None
+        self._conn.settimeout(1.0)
         unpacker = StreamUnpacker()
-        while self._conn is not None:
-            chunk = self._conn.recv(RECV_CHUNK_SIZE)
+        idle_ticks = 0
+        warned_idle = False
+        while not self._closed and self._conn is not None:
+            try:
+                chunk = self._conn.recv(RECV_CHUNK_SIZE)
+            except TimeoutError:
+                idle_ticks += 1
+                if idle_ticks >= 4 and not warned_idle:
+                    warned_idle = True
+                    print(
+                        "[!] Connected, waiting for RGB-D frames — make sure iLiDAR is in "
+                        "foreground with 'Stream ON' (and update the iOS app if rebuilt)."
+                    )
+                continue
+            except OSError:
+                if self._closed:
+                    break
+                raise
             if not chunk:
                 break
             for item in unpacker.feed(chunk):
                 if isinstance(item, SessionInfo):
                     self.session_info = item
                 else:
+                    idle_ticks = 0
+                    warned_idle = False
                     yield item
 
     def _open_usb(self) -> socket.socket:
