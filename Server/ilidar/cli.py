@@ -22,9 +22,11 @@ class _LivePreview:
         self._plt = plt
         plt.ion()
         self._fig, (self._ax_rgb, self._ax_depth) = plt.subplots(1, 2, figsize=(11, 4.8))
-        self._fig.canvas.manager.set_window_title("iLiDAR Live RGB-D Stream")
+        if self._fig.canvas.manager is not None:
+            self._fig.canvas.manager.set_window_title("iLiDAR Live RGB-D Stream")
         self._im_rgb = None
         self._im_depth = None
+        plt.show(block=False)
 
     def update(self, frame: RGBDFrame) -> bool:
         if not self._plt.fignum_exists(self._fig.number):
@@ -46,7 +48,7 @@ class _LivePreview:
             self._im_depth.set_data(view.depth)
 
         self._fig.canvas.draw_idle()
-        self._fig.canvas.flush_events()
+        self._plt.pause(0.001)
         return True
 
     def close(self) -> None:
@@ -67,6 +69,7 @@ def _run_stream(
 
     try:
         with stream_obj as s:
+            print(f"Connected to {s.host or 'peer'}:{s.port} — waiting for RGB-D frames...")
             for frame in s:
                 if recorder is not None:
                     recorder.write_session(s.session_info)

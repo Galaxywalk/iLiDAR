@@ -4,12 +4,13 @@ import CoreVideo
 import Foundation
 import ImageIO
 import Metal
+import UIKit
 import simd
 
 final class FrameEncoder {
     private let encodeQueue = DispatchQueue(label: "com.ilidar.frame-encoder", qos: .userInitiated)
     private let ciContext: CIContext
-    private let colorSpace = CGColorSpaceCreateDeviceRGB()
+    private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
     init(metalDevice: MTLDevice = MetalEnvironment.shared.metalDevice) {
         self.ciContext = CIContext(
@@ -39,16 +40,8 @@ final class FrameEncoder {
             let depthWidth = CVPixelBufferGetWidth(depthBuffer)
             let depthHeight = CVPixelBufferGetHeight(depthBuffer)
 
-            let ciImage = CIImage(cvPixelBuffer: colorBuffer)
-            let qualityOption = CIImageRepresentationOption(
-                rawValue: kCGImageDestinationLossyCompressionQuality as String
-            )
-            guard let jpegData = ciContext.jpegRepresentation(
-                of: ciImage,
-                colorSpace: colorSpace,
-                options: [qualityOption: CGFloat(jpegQuality)]
-            ),
-            let rawDepth = Self.extractFloat16Depth(from: depthBuffer) else {
+            guard let jpegData = encodeJPEG(from: colorBuffer, quality: jpegQuality),
+                  let rawDepth = Self.extractFloat16Depth(from: depthBuffer) else {
                 completion(nil)
                 return
             }
@@ -82,6 +75,24 @@ final class FrameEncoder {
             )
             completion(packet)
         }
+    }
+
+    private func encodeJPEG(from colorBuffer: CVPixelBuffer, quality: Float) -> Data? {
+        let ciImage = CIImage(cvPixelBuffer: colorBuffer)
+        let qualityOption = CIImageRepresentationOption(
+            rawValue: kCGImageDestinationLossyCompressionQuality as String
+        )
+        if let fastData = ciContext.jpegRepresentation(
+            of: ciImage,
+            colorSpace: colorSpace,
+            options: [qualityOption: CGFloat(quality)]
+        ) {
+            return fastData
+        }
+        guard let cgImage = ciContext.createCGImage(ciImage, from: ciImage.extent) else {
+            return nil
+        }
+        return UIImage(cgImage: cgImage).jpegData(compressionQuality: CGFloat(quality))
     }
 
     static func scaledIntrinsics(

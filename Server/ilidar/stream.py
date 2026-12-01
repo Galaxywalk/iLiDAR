@@ -214,23 +214,25 @@ class LiDARStream:
                     yield item
 
     def _open_auto(self) -> socket.socket:
-        # 1. Fast check for local USB tunnel (iproxy)
+        # 1. Discover physical iPhone on LAN via Bonjour first
+        devices = discover_devices(timeout=min(self.timeout, 2.5), first_only=True)
+        if devices:
+            target = devices[0]
+            self.host = target.host
+            self.port = target.port
+            return self._dial(target.host, target.port, self.timeout)
+
+        # 2. Fall back to local USB tunnel (iproxy / Simulator on 127.0.0.1)
         try:
-            return self._dial("127.0.0.1", self.port, timeout=0.25)
+            self.host = "127.0.0.1"
+            return self._dial("127.0.0.1", self.port, timeout=0.5)
         except OSError:
             pass
 
-        # 2. Discover iPhone on LAN via Bonjour
-        devices = discover_devices(timeout=self.timeout, first_only=True)
-        if not devices:
-            raise TimeoutError(
-                f"No iLiDAR device found on USB (127.0.0.1:{self.port}) "
-                f"or Bonjour within {self.timeout:.1f}s."
-            )
-        target = devices[0]
-        self.host = target.host
-        self.port = target.port
-        return self._dial(target.host, target.port, self.timeout)
+        raise TimeoutError(
+            f"No iLiDAR device found via Bonjour or USB (127.0.0.1:{self.port}) "
+            f"within {self.timeout:.1f}s. Pass the iPhone IP explicitly: `ilidar connect <IP>`."
+        )
 
     def _open_listen(self) -> socket.socket:
         bind_host = self.host or "0.0.0.0"

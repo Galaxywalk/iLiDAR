@@ -246,15 +246,15 @@ extension CameraController: AVCaptureDataOutputSynchronizerDelegate {
             throw ConfigurationError.lidarDeviceUnavailable
         }
 
-        guard let format = (device.formats.last { candidate in
+        let matchingFormats = device.formats.filter { candidate in
             candidate.formatDescription.dimensions.width == preferredWidthResolution &&
             candidate.formatDescription.mediaSubType.rawValue == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange &&
-            !candidate.isVideoBinned &&
             !candidate.supportedDepthDataFormats.isEmpty
-        }),
-        let depthFormat = (format.supportedDepthDataFormats.last { candidate in
-            candidate.formatDescription.mediaSubType.rawValue == kCVPixelFormatType_DepthFloat16
-        }) else {
+        }
+        guard let format = (matchingFormats.last { !$0.isVideoBinned } ?? matchingFormats.last),
+              let depthFormat = (format.supportedDepthDataFormats.last { candidate in
+                  candidate.formatDescription.mediaSubType.rawValue == kCVPixelFormatType_DepthFloat16
+              }) else {
             throw ConfigurationError.requiredFormatUnavailable
         }
 
@@ -270,6 +270,9 @@ extension CameraController: AVCaptureDataOutputSynchronizerDelegate {
         captureSession.addInput(deviceInput)
 
         let videoOut = AVCaptureVideoDataOutput()
+        videoOut.videoSettings = [
+            kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange)
+        ]
         videoOut.alwaysDiscardsLateVideoFrames = true
         guard captureSession.canAddOutput(videoOut) else {
             throw ConfigurationError.requiredFormatUnavailable

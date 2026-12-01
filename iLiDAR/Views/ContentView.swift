@@ -206,10 +206,10 @@ private struct MainStreamView: View {
     private var bottomBar: some View {
         HStack(spacing: 12) {
             ControlPill(
-                icon: previewMode == .overlay2D ? "cube" : "square.stack.3d.up",
-                label: previewMode == .overlay2D ? "3D View" : "2D View",
-                active: previewMode == .pointCloud3D,
-                tint: .cyan
+                icon: previewMode == .overlay2D ? "photo.stack" : "cube.fill",
+                label: previewMode == .overlay2D ? "2D RGB-D" : "3D Cloud",
+                active: true,
+                tint: previewMode == .overlay2D ? .cyan : .purple
             ) {
                 previewMode = (previewMode == .overlay2D) ? .pointCloud3D : .overlay2D
             }

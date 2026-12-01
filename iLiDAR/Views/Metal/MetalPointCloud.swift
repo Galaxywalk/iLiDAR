@@ -16,11 +16,6 @@ struct MetalPointCloudView: UIViewRepresentable, MetalRepresentable {
     func makeCoordinator() -> MTKPointCloudCoordinator {
         MTKPointCloudCoordinator(parent: self)
     }
-
-    func updateUIView(_ view: MTKView, context: UIViewRepresentableContext<MetalPointCloudView>) {
-        context.coordinator.parent = self
-        view.transform = CGAffineTransform(rotationAngle: rotationAngle)
-    }
 }
 
 final class MTKPointCloudCoordinator: MTKCoordinator<MetalPointCloudView> {
@@ -68,7 +63,7 @@ final class MTKPointCloudCoordinator: MTKCoordinator<MetalPointCloudView> {
         let rotX = matrix_float4x4(simd_quatf(angle: parent.pitch, axis: SIMD3<Float>(1, 0, 0)))
 
         var fromPivot = matrix_identity_float4x4
-        fromPivot.columns.3 = [0, 0, pivotZ / max(parent.zoom, 0.25), 1]
+        fromPivot.columns.3 = [0, 0, (pivotZ + 450.0) / max(parent.zoom, 0.25), 1]
 
         return projection * fromPivot * rotX * rotY * toPivot * orientationOrig
     }

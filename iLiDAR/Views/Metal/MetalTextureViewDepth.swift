@@ -12,11 +12,6 @@ struct MetalTextureDepthView: UIViewRepresentable, MetalRepresentable {
     func makeCoordinator() -> MTKDepthTextureCoordinator {
         MTKDepthTextureCoordinator(parent: self)
     }
-
-    func updateUIView(_ view: MTKView, context: UIViewRepresentableContext<MetalTextureDepthView>) {
-        context.coordinator.parent = self
-        view.transform = CGAffineTransform(rotationAngle: rotationAngle)
-    }
 }
 
 final class MTKDepthTextureCoordinator: MTKCoordinator<MetalTextureDepthView> {

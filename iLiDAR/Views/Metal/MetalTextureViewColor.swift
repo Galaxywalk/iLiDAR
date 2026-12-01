@@ -9,11 +9,6 @@ struct MetalTextureViewColor: UIViewRepresentable, MetalRepresentable {
     func makeCoordinator() -> MTKColorTextureCoordinator {
         MTKColorTextureCoordinator(parent: self)
     }
-
-    func updateUIView(_ view: MTKView, context: UIViewRepresentableContext<MetalTextureViewColor>) {
-        context.coordinator.parent = self
-        view.transform = CGAffineTransform(rotationAngle: rotationAngle)
-    }
 }
 
 final class MTKColorTextureCoordinator: MTKCoordinator<MetalTextureViewColor> {
