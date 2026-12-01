@@ -394,7 +394,7 @@ extension CameraController {
         CVPixelBufferUnlockBaseAddress(colorBuffer, [])
 
         CVPixelBufferLockBaseAddress(depthBuffer, [])
-        if let dBase = CVPixelBufferGetBaseAddress(depthBuffer)?.assumingMemoryBound(to: UInt8.self) {
+        if let dBase = CVPixelBufferGetBaseAddress(depthBuffer) {
             let dBpr = CVPixelBufferGetBytesPerRow(depthBuffer)
             for y in 0..<depthH {
                 let row = dBase.advanced(by: y * dBpr).assumingMemoryBound(to: UInt16.self)
