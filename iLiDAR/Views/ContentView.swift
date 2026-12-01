@@ -170,15 +170,22 @@ private struct MainStreamView: View {
     }
 
     private var statusTitle: String {
+        let base: String
         switch transport.state {
         case .listening(let port):
             if let ip = transport.localIPAddress {
-                return "LISTEN \(ip):\(port)"
+                base = "LISTEN \(ip):\(port)"
+            } else {
+                base = "LISTEN :\(port)"
             }
-            return "LISTEN USB :\(port)"
         default:
-            return transport.state.badgeText
+            base = transport.state.badgeText
         }
+        #if targetEnvironment(simulator)
+        return "SIM · \(base)"
+        #else
+        return base
+        #endif
     }
 
     private var statusColor: Color {

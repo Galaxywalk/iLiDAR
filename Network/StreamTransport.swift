@@ -435,9 +435,7 @@ final class StreamTransport: ObservableObject {
         tcp.noDelay = true
         tcp.enableKeepalive = true
         tcp.keepaliveIdle = 2
-        let params = NWParameters(tls: nil, tcp: tcp)
-        params.includePeerToPeer = true
-        return params
+        return NWParameters(tls: nil, tcp: tcp)
     }
 
     private static func describeEndpoint(_ endpoint: NWEndpoint) -> String {
