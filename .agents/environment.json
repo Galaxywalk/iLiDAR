@@ -1,0 +1,3 @@
+{
+  "install": "sed -i '/case \\$- in/,/esac/d' ~/.bashrc 2>/dev/null || true && if [ -f pyproject.toml ]; then python3 -m pip install --no-input -e '.[dev]'; elif [ -f Server/requirements.txt ]; then python3 -m pip install --no-input -r Server/requirements.txt pytest ruff zeroconf lz4; fi"
+}
