@@ -221,11 +221,29 @@ def _run_stream(
         worker.join(timeout=1.5)
 
     if worker_error and not isinstance(worker_error[0], KeyboardInterrupt):
-        raise worker_error[0]
+        return _print_connection_error(worker_error[0], stream_obj)
 
     if recorder is not None and record_dir is not None:
         print(f"Saved {recorder.frames_written} frames to {Path(record_dir).resolve()}")
     return 0
+
+
+def _print_connection_error(exc: BaseException, stream_obj: LiDARStream) -> int:
+    if isinstance(exc, ConnectionRefusedError):
+        target = f"{stream_obj.host or 'device'}:{stream_obj.port}"
+        print(f"\n[!] Connection refused by {target}.", file=sys.stderr)
+        print(
+            "    Check the top-left badge on the iLiDAR app:\n"
+            "    1. Make sure iLiDAR is in the foreground and shows `LISTEN <IP>:5678`.\n"
+            "    2. If Config -> Mode is `Connect to PC` (badge `IDLE`), switch back\n"
+            "       to `Listen (USB / Auto)` or run `ilidar listen --preview` on Mac.",
+            file=sys.stderr,
+        )
+        return 1
+    if isinstance(exc, (TimeoutError, OSError)):
+        print(f"\n[!] Network error: {exc}", file=sys.stderr)
+        return 1
+    raise exc
 
 
 def _run_headless(
@@ -269,6 +287,8 @@ def _run_headless(
                     break
     except KeyboardInterrupt:
         print("\nStopped by user.")
+    except OSError as exc:
+        return _print_connection_error(exc, stream_obj)
 
     if recorder is not None and record_dir is not None:
         print(f"Saved {recorder.frames_written} frames to {Path(record_dir).resolve()}")

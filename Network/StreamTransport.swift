@@ -499,7 +499,9 @@ final class StreamTransport: ObservableObject {
         tcp.noDelay = true
         tcp.enableKeepalive = true
         tcp.keepaliveIdle = 2
-        return NWParameters(tls: nil, tcp: tcp)
+        let params = NWParameters(tls: nil, tcp: tcp)
+        params.allowLocalEndpointReuse = true
+        return params
     }
 
     private static func describeEndpoint(_ endpoint: NWEndpoint) -> String {
