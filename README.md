@@ -1,117 +1,81 @@
 # iLiDAR — Real-Time iPhone LiDAR + RGB-D Streaming
 
-iLiDAR is an iOS application that transforms your iPhone into a powerful multi-modal visual sensor by leveraging the built-in LiDAR scanner and RGB camera. The app enables real-time streaming of both depth maps and color images to a PC server for data collection and analysis.
+**iLiDAR** turns an iPhone Pro / iPad Pro into a low-latency, plug-and-play RGB-D visual sensor. It streams synchronized `1920×1440` RGB frames, `320×240` `Float16` LiDAR depth maps (losslessly compressed with LZ4), hardware presentation timestamps, and calibrated camera intrinsics over **USB (`iproxy`)** or **Wi-Fi (Bonjour auto-discovery)** directly into a 5-line Python SDK.
 
-[Project page](https://galaxywalk.github.io/project/ilidar/) · [Full tutorial](full_tutorial.md)
+[Project Page](https://galaxywalk.github.io/project/ilidar/) · [MIT License](LICENSE.txt)
 
-## App Overview
+---
 
-iLiDAR provides an intuitive interface for capturing and streaming LiDAR depth data alongside RGB video. The app features:
+## Highlights
 
-- **Real-time Depth Mapping**: Captures high-resolution depth data using iPhone's LiDAR scanner
-- **Synchronized RGB Video**: Records color images simultaneously with depth data
-- **Network Streaming**: Streams data in real-time to a PC server over Wi-Fi
-- **Configurable Settings**: Adjustable transmission frequency and depth filtering
-- **Server Management**: Built-in IP address management for easy server connection
+- **Pure Swift, Zero CocoaPods**: Built directly on Apple's native `AVFoundation`, `Metal`, `Compression` (`LZ4`), and `Network.framework`. Clone and build `iLiDAR.xcodeproj` immediately in Xcode.
+- **Atomic Frame Stream (`ILDR` v2)**: Every frame arrives as a single synchronized message containing JPEG RGB, lossless LZ4 `Float16` depth, hardware nanosecond timestamp, and pre-scaled `3×3` intrinsics (`K_rgb`, `K_depth`).
+- **USB Wired & Zero-Config Wi-Fi**:
+  - **Listen Mode (Default)**: iPhone listens on `:5678` and advertises `_ilidar._tcp` via Bonjour. Pull full-rate 30 FPS streams over a USB cable (`iproxy 5678 5678`) or auto-discover over Wi-Fi without typing IP addresses.
+  - **Connect Mode**: Browse PC listeners on the LAN with one tap or enter a target host/port.
+- **2D Overlay & Interactive 3D Point Cloud**: Switch between Metal-accelerated RGB+Depth heatmap overlay and an interactive orbit/zoom 3D point cloud directly on the device.
 
-### App Screenshots
-
-<div align="center">
-  <img src="asset/homepage.jpeg" alt="iLiDAR Homepage" width="250"/>
-  <img src="asset/setting1.jpeg" alt="iLiDAR Settings" width="250"/>
-  <img src="asset/setting2.jpeg" alt="iLiDAR Advanced Settings" width="250"/>
-  <p><em>Main interface, network settings, and advanced configuration</em></p>
-</div>
+---
 
 ## Quick Start
 
-### Device Compatibility
+### 1. Build the iOS App (Xcode 15+ / iOS 16+)
+1. Open `iLiDAR.xcodeproj` in Xcode on macOS (no `pod install` required).
+2. Select your Apple Development team under **Signing & Capabilities**.
+3. Build and run on a LiDAR-equipped iPhone Pro (iPhone 12 Pro or newer) or iPad Pro, and grant **Camera** and **Local Network** permissions.
 
-Only specific iPhone models equipped with LiDAR are supported. Ensure your device is listed in the [supported devices list](https://support.apple.com/en-us/102468#:~:text=Use%20the%20Measure%20app%20with%20a%20Pro%20device). Generally, all iPhone Pro models from iPhone 12 Pro and later, as well as the latest iPad Pro models, are supported.
-
-### Building and Installing the App
-
-1. Open `iLiDAR.xcworkspace` in Xcode (macOS required)
-2. Configure your development account and handle any permission requests
-3. Connect your iPhone (Pro model) via USB or wirelessly
-4. Build and transfer the app to your iPhone
-
-**Important**: When prompted with "Allow APP to use camera" or "Allow APP to find local network devices?", select "Allow."
-
-### Setting Up the Server
-
-1. Ensure both your iPhone and PC are connected to the same Wi-Fi network
-2. From the repository root, run:
-
+### 2. Install the Python SDK
 ```bash
-cd Server
-conda create -n ilidar python=3.10 -y
-conda activate ilidar
-pip install -r requirements.txt
-python ios_driver.py
+pip install -e .
 ```
 
-The server will listen on port `5678` and create an `uploads` folder to store incoming data. You should see:
+### 3. Stream Data in Python
 
-```bash
-[*] Server listening on 0.0.0.0:5678
+```python
+import ilidar
+
+# Automatically checks USB (127.0.0.1:5678) first, then discovers iPhone via Bonjour on Wi-Fi
+with ilidar.stream() as stream:
+    for frame in stream:
+        rgb = frame.rgb              # (1440, 1920, 3) uint8
+        depth = frame.depth          # (240, 320) float32 in meters
+        K_rgb = frame.K_rgb          # (3, 3) float32 intrinsics aligned to rgb
+        K_depth = frame.K_depth      # (3, 3) float32 intrinsics aligned to depth
+        pts, colors = frame.to_pointcloud(min_depth=0.2, max_depth=5.0)
+        print(f"Frame {frame.frame_id} @ {frame.timestamp:.3f}s -> {len(pts)} 3D points")
 ```
 
-### Streaming Data
-
-1. Open the iLiDAR app on your iPhone
-2. Enter your PC's IP address (e.g., `192.168.1.10`)
-3. Tap "Connect" to establish the connection
-4. Tap "Enable Network Transfer" to begin streaming
-
-If successful, you'll see logs like:
+### 4. CLI Usage (USB, Wi-Fi, Recording & Replay)
 
 ```bash
-[>] Received Packet - Filename: 20241208_223229_20241208_223232_76_frame000316.jpg, Type: JPG, Seq: 55, IsLast: False, Size: 1024 bytes
+# Option A: Ultra-low-latency wired USB streaming (requires libimobiledevice `iproxy`)
+iproxy 5678 5678 &
+ilidar connect --usb --record ./recordings/run_01
+
+# Option B: Auto-discover iPhone over Wi-Fi (or pass explicit IP: `ilidar connect 192.168.1.42`)
+ilidar connect
+
+# Option C: Run PC as server (select "Connect to PC" in the iPhone app)
+ilidar listen --port 5678 --record ./recordings/run_01
+
+# Replay and inspect a recorded session offline
+ilidar replay ./recordings/run_01
 ```
 
-**Note**: The app cannot run on the iOS Simulator as it requires the LiDAR API, which is not available in the simulator.
+Offline Python replay yields the exact same `RGBDFrame` objects as live streaming:
+```python
+for frame in ilidar.load_recording("./recordings/run_01"):
+    pts, colors = frame.to_pointcloud()
+```
 
-### Analyzing Received Data
+---
 
-Use the provided scripts in `Server/read_depth_data.py` to analyze the received depth and RGB data. Sample files are available in `Server/example_data/` for testing.
+## Wire Protocol (`ILDR` v2)
 
-## Recent Updates
+All multi-byte integers and floats in headers are **big-endian**:
 
-We release components immediately after validation to make polished code and reproducible experiments available as soon as possible. Recent updates include:
-
-- [x] Add Homepage picture
-- [x] Enhanced local processing scripts
-- [x] Local IP address management
-- [x] Improved network status indicators
-- [x] Released iLiDAR app
-- [x] Updated network support
-- [x] Enhanced UI support
-
-## Customization
-
-For detailed modification instructions, refer to the [Full Tutorial](full_tutorial.md).
-
-### File Naming Convention
-
-The system follows a structured naming convention:
-
-- **Event Timestamp**: Each transfer session is marked with `yyyyMMdd_HHmmss`
-- **Frame Timestamp**: Individual frames use `yyyyMMdd_HHmmss_SS` with sequential IDs
-- **File Formats**:
-  - RGB images: `[event_timestamp]_[frame_timestamp]_frame%08d.jpg`. It will recount when the count reach 99,999,999.
-  - Depth data: `[event_timestamp]_[frame_timestamp]_frame%08d.bin`. It will recount when the count reach 99,999,999.
-  - Camera parameters: `[event_timestamp].csv`.
-
-### Performance Tuning
-
-- **Image Compression**: RGB images are compressed to 0.4 quality by default. Modify `DataStorage.compressionQuality` based on your network conditions.
-- **Frame Rate**: Default transmission rate is 30 FPS but you can adjust it on the settings.
-
-## Reference
-
-This project is built upon the [Apple Official Depth Camera Example](https://developer.apple.com/documentation/avfoundation/additional_data_capture/capturing_depth_using_the_lidar_camera).
-
-## License
-
-This project is licensed under the MIT License - see the [LICENSE](LICENSE.txt) file for details.
+| Section | Size | Layout |
+| :--- | :--- | :--- |
+| **Envelope** | `16 B` | `magic="ILDR"` (`4B`), `version=2` (`u8`), `msg_type` (`u8`: `1`=Session JSON, `2`=RGBD Frame, `3`=Heartbeat), `flags` (`u16`: bit0=`DEPTH_LZ4`, bit1=`DEPTH_SMOOTHED`), `header_len` (`u32`), `payload_len` (`u32`) |
+| **RGBD Header** | `64 B` | `frame_id` (`u64`), `timestamp_ns` (`u64`), `rgb_w, rgb_h, depth_w, depth_h` (`4×u16`), `K_rgb` (`4×f32`: `fx, fy, cx, cy`), `K_depth` (`4×f32`: `fx, fy, cx, cy`), `rgb_size` (`u32`), `depth_size` (`u32`) |
+| **RGBD Payload** | Variable | `rgb_jpeg` (`rgb_size` bytes) + `depth` (`depth_size` bytes: little-endian `float16` meters, raw or raw-LZ4 block) |

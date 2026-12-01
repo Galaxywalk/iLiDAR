@@ -7,13 +7,9 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		6D2845352D05349300BE4446 /* CocoaAsyncSocketHandler.m in Sources */ = {isa = PBXBuildFile; fileRef = 6D2845332D05349300BE4446 /* CocoaAsyncSocketHandler.m */; };
-		6D2845362D05349300BE4446 /* SocketManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D2845342D05349300BE4446 /* SocketManager.swift */; };
-		6DA885A22D02BC0B0019948C /* DataStorage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6DA8859E2D02BC0B0019948C /* DataStorage.swift */; };
-		7579EAC1E0D54B20A3D8DCCE /* libPods-LiDARDepth.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 4AD28C97F9E7744D64FEA8BB /* libPods-LiDARDepth.a */; };
-		AE2C81C1273818FF001BDCC7 /* MetalTextureColorZap.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE2C81C0273818FF001BDCC7 /* MetalTextureColorZap.swift */; };
-		AE2C81C3273961FF001BDCC7 /* MetalTextureView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE921D37270D7B41000E95C6 /* MetalTextureView.swift */; };
-		AE2C81C427396203001BDCC7 /* MetalTextureColorThresholdDepth.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE2DD57D2732870500FAB8A5 /* MetalTextureColorThresholdDepth.swift */; };
+		6D3000112D05349300BE4446 /* StreamProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D3000012D05349300BE4446 /* StreamProtocol.swift */; };
+		6D3000122D05349300BE4446 /* FrameEncoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D3000022D05349300BE4446 /* FrameEncoder.swift */; };
+		6D3000132D05349300BE4446 /* StreamTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D3000032D05349300BE4446 /* StreamTransport.swift */; };
 		AE2C81C52739620A001BDCC7 /* MetalTextureViewDepth.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE7889B0271F02D800B0383F /* MetalTextureViewDepth.swift */; };
 		AE2C81C62739620E001BDCC7 /* MetalTextureViewColor.swift in Sources */ = {isa = PBXBuildFile; fileRef = AEC88718272EA8E600ED6FCC /* MetalTextureViewColor.swift */; };
 		AE2C81C927396765001BDCC7 /* View+Extensions.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE2C81C827396765001BDCC7 /* View+Extensions.swift */; };
@@ -26,7 +22,6 @@
 		AE9AD789270ECC86001218B2 /* shaders.metal in Sources */ = {isa = PBXBuildFile; fileRef = AE9AD788270ECC86001218B2 /* shaders.metal */; };
 		AE9AD78D270ECD01001218B2 /* CameraController.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE9AD78C270ECD01001218B2 /* CameraController.swift */; };
 		AEAC8EBD27291512001CC1D5 /* CVPixelBuffer+Extension.swift in Sources */ = {isa = PBXBuildFile; fileRef = AEAC8EBC27291512001CC1D5 /* CVPixelBuffer+Extension.swift */; };
-		AEC8871D272ED13C00ED6FCC /* ZoomOnTap.swift in Sources */ = {isa = PBXBuildFile; fileRef = AEC8871C272ED13C00ED6FCC /* ZoomOnTap.swift */; };
 		AED0C8F52753C969006E3F11 /* MetalPointCloud.swift in Sources */ = {isa = PBXBuildFile; fileRef = AED0C8F42753C969006E3F11 /* MetalPointCloud.swift */; };
 		AED300A5271D6D18008F6007 /* CameraManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = AED300A4271D6D18008F6007 /* CameraManager.swift */; };
 		AEE83E902743EFE900790BF9 /* DepthOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = AEE83E8F2743EFE800790BF9 /* DepthOverlay.swift */; };
@@ -34,20 +29,11 @@
 
 /* Begin PBXFileReference section */
 		0C34ECABC9005D93C0DF4297 /* LICENSE.txt */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text; path = LICENSE.txt; sourceTree = "<group>"; };
-		1B199E7825E205895A37B6BB /* Pods-LiDARDepth.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-LiDARDepth.release.xcconfig"; path = "Target Support Files/Pods-LiDARDepth/Pods-LiDARDepth.release.xcconfig"; sourceTree = "<group>"; };
-		4AD28C97F9E7744D64FEA8BB /* libPods-LiDARDepth.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = "libPods-LiDARDepth.a"; sourceTree = BUILT_PRODUCTS_DIR; };
-		6D2845322D05349300BE4446 /* CocoaAsyncSocketHandler.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = CocoaAsyncSocketHandler.h; sourceTree = "<group>"; };
-		6D2845332D05349300BE4446 /* CocoaAsyncSocketHandler.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = CocoaAsyncSocketHandler.m; sourceTree = "<group>"; };
-		6D2845342D05349300BE4446 /* SocketManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SocketManager.swift; sourceTree = "<group>"; };
-		6DA8859E2D02BC0B0019948C /* DataStorage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DataStorage.swift; sourceTree = "<group>"; };
-		6DA8859F2D02BC0B0019948C /* iLiDAR-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "iLiDAR-Bridging-Header.h"; sourceTree = "<group>"; };
-		94EA54C8E6C296497920BFBC /* Pods-LiDARDepth.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-LiDARDepth.debug.xcconfig"; path = "Target Support Files/Pods-LiDARDepth/Pods-LiDARDepth.debug.xcconfig"; sourceTree = "<group>"; };
+		6D3000012D05349300BE4446 /* StreamProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamProtocol.swift; sourceTree = "<group>"; };
+		6D3000022D05349300BE4446 /* FrameEncoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FrameEncoder.swift; sourceTree = "<group>"; };
+		6D3000032D05349300BE4446 /* StreamTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamTransport.swift; sourceTree = "<group>"; };
 		9ED80CBFEB14F0F0F5121BC6 /* SampleCode.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = SampleCode.xcconfig; path = Configuration/SampleCode.xcconfig; sourceTree = "<group>"; };
-		AE18F046274A126C008BC9E3 /* AVFCapture.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; path = AVFCapture.framework; sourceTree = BUILT_PRODUCTS_DIR; };
-		AE18F048274A1272008BC9E3 /* CMCapture.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; path = CMCapture.framework; sourceTree = BUILT_PRODUCTS_DIR; };
-		AE2C81C0273818FF001BDCC7 /* MetalTextureColorZap.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = MetalTextureColorZap.swift; sourceTree = "<group>"; };
 		AE2C81C827396765001BDCC7 /* View+Extensions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "View+Extensions.swift"; sourceTree = "<group>"; };
-		AE2DD57D2732870500FAB8A5 /* MetalTextureColorThresholdDepth.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = MetalTextureColorThresholdDepth.swift; sourceTree = "<group>"; };
 		AE5D416E2756041300B2513E /* MetalEnvironment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetalEnvironment.swift; sourceTree = "<group>"; };
 		AE7889AD271DB86E00B0383F /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		AE7889B0271F02D800B0383F /* MetalTextureViewDepth.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = MetalTextureViewDepth.swift; sourceTree = "<group>"; };
@@ -56,14 +42,11 @@
 		AE921D2B270D7B02000E95C6 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		AE921D2D270D7B04000E95C6 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		AE921D30270D7B04000E95C6 /* Preview Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = "Preview Assets.xcassets"; sourceTree = "<group>"; };
-		AE921D37270D7B41000E95C6 /* MetalTextureView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetalTextureView.swift; sourceTree = "<group>"; };
 		AE9AD788270ECC86001218B2 /* shaders.metal */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.metal; path = shaders.metal; sourceTree = "<group>"; };
 		AE9AD78C270ECD01001218B2 /* CameraController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraController.swift; sourceTree = "<group>"; };
-		AEA6FCEF272AED0C002947D4 /* AppleDepth.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; path = AppleDepth.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		AEAC8EBA272914AA001CC1D5 /* MetalContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetalContentView.swift; sourceTree = "<group>"; };
 		AEAC8EBC27291512001CC1D5 /* CVPixelBuffer+Extension.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "CVPixelBuffer+Extension.swift"; sourceTree = "<group>"; };
 		AEC88718272EA8E600ED6FCC /* MetalTextureViewColor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetalTextureViewColor.swift; sourceTree = "<group>"; };
-		AEC8871C272ED13C00ED6FCC /* ZoomOnTap.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ZoomOnTap.swift; sourceTree = "<group>"; };
 		AED0C8F42753C969006E3F11 /* MetalPointCloud.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = MetalPointCloud.swift; sourceTree = "<group>"; };
 		AED300A4271D6D18008F6007 /* CameraManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraManager.swift; sourceTree = "<group>"; };
 		AEE83E8F2743EFE800790BF9 /* DepthOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DepthOverlay.swift; sourceTree = "<group>"; };
@@ -75,30 +58,18 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				7579EAC1E0D54B20A3D8DCCE /* libPods-LiDARDepth.a in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
-		2F18EB90D2CC6572BEE65EB0 /* Pods */ = {
-			isa = PBXGroup;
-			children = (
-				94EA54C8E6C296497920BFBC /* Pods-LiDARDepth.debug.xcconfig */,
-				1B199E7825E205895A37B6BB /* Pods-LiDARDepth.release.xcconfig */,
-			);
-			path = Pods;
-			sourceTree = "<group>";
-		};
 		6DA885A02D02BC0B0019948C /* Network */ = {
 			isa = PBXGroup;
 			children = (
-				6DA8859E2D02BC0B0019948C /* DataStorage.swift */,
-				6DA8859F2D02BC0B0019948C /* iLiDAR-Bridging-Header.h */,
-				6D2845322D05349300BE4446 /* CocoaAsyncSocketHandler.h */,
-				6D2845332D05349300BE4446 /* CocoaAsyncSocketHandler.m */,
-				6D2845342D05349300BE4446 /* SocketManager.swift */,
+				6D3000012D05349300BE4446 /* StreamProtocol.swift */,
+				6D3000022D05349300BE4446 /* FrameEncoder.swift */,
+				6D3000032D05349300BE4446 /* StreamTransport.swift */,
 			);
 			path = Network;
 			sourceTree = "<group>";
@@ -110,10 +81,8 @@
 				6DA885A02D02BC0B0019948C /* Network */,
 				AE921D28270D7B02000E95C6 /* iLiDAR */,
 				AE921D27270D7B02000E95C6 /* Products */,
-				AEA6FCEE272AED0C002947D4 /* Frameworks */,
 				C42CD530FDC5FDCBE24A185E /* Configuration */,
 				EA03DA1400B7EED6A2A7C7E7 /* LICENSE */,
-				2F18EB90D2CC6572BEE65EB0 /* Pods */,
 			);
 			sourceTree = "<group>";
 		};
@@ -147,26 +116,12 @@
 			path = "Preview Content";
 			sourceTree = "<group>";
 		};
-		AEA6FCEE272AED0C002947D4 /* Frameworks */ = {
-			isa = PBXGroup;
-			children = (
-				AE18F048274A1272008BC9E3 /* CMCapture.framework */,
-				AE18F046274A126C008BC9E3 /* AVFCapture.framework */,
-				AEA6FCEF272AED0C002947D4 /* AppleDepth.framework */,
-				4AD28C97F9E7744D64FEA8BB /* libPods-LiDARDepth.a */,
-			);
-			name = Frameworks;
-			sourceTree = "<group>";
-		};
 		AEC8871A272EAFF200ED6FCC /* Metal */ = {
 			isa = PBXGroup;
 			children = (
 				C444DFC127C4306D000D8883 /* Shaders */,
 				AE5D416E2756041300B2513E /* MetalEnvironment.swift */,
 				AEAC8EBA272914AA001CC1D5 /* MetalContentView.swift */,
-				AE921D37270D7B41000E95C6 /* MetalTextureView.swift */,
-				AE2DD57D2732870500FAB8A5 /* MetalTextureColorThresholdDepth.swift */,
-				AE2C81C0273818FF001BDCC7 /* MetalTextureColorZap.swift */,
 				AE7889B0271F02D800B0383F /* MetalTextureViewDepth.swift */,
 				AEC88718272EA8E600ED6FCC /* MetalTextureViewColor.swift */,
 				AED0C8F42753C969006E3F11 /* MetalPointCloud.swift */,
@@ -179,7 +134,6 @@
 			children = (
 				AE921D2B270D7B02000E95C6 /* ContentView.swift */,
 				AEE83E8F2743EFE800790BF9 /* DepthOverlay.swift */,
-				AEC8871C272ED13C00ED6FCC /* ZoomOnTap.swift */,
 				AE2C81C827396765001BDCC7 /* View+Extensions.swift */,
 				AEC8871A272EAFF200ED6FCC /* Metal */,
 			);
@@ -227,7 +181,6 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = AE921D34270D7B04000E95C6 /* Build configuration list for PBXNativeTarget "iLiDAR" */;
 			buildPhases = (
-				62A5BC07EF6CD92833BA9A3C /* [CP] Check Pods Manifest.lock */,
 				AE921D22270D7B02000E95C6 /* Sources */,
 				AE921D23270D7B02000E95C6 /* Frameworks */,
 				AE921D24270D7B02000E95C6 /* Resources */,
@@ -237,7 +190,7 @@
 			dependencies = (
 			);
 			name = iLiDAR;
-			productName = DepthAPISample;
+			productName = iLiDAR;
 			productReference = AE921D26270D7B02000E95C6 /* iLiDAR.app */;
 			productType = "com.apple.product-type.application";
 		};
@@ -248,9 +201,8 @@
 			isa = PBXProject;
 			attributes = {
 				BuildIndependentTargetsInParallel = 1;
-				LastSwiftUpdateCheck = 1320;
-				LastUpgradeCheck = 1320;
-				ORGANIZATIONNAME = Apple;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
 				TargetAttributes = {
 					AE921D25270D7B02000E95C6 = {
 						CreatedOnToolsVersion = 13.2;
@@ -259,7 +211,7 @@
 				};
 			};
 			buildConfigurationList = AE921D21270D7B02000E95C6 /* Build configuration list for PBXProject "iLiDAR" */;
-			compatibilityVersion = "Xcode 13.0";
+			compatibilityVersion = "Xcode 14.0";
 			developmentRegion = en;
 			hasScannedForEncodings = 0;
 			knownRegions = (
@@ -288,55 +240,26 @@
 		};
 /* End PBXResourcesBuildPhase section */
 
-/* Begin PBXShellScriptBuildPhase section */
-		62A5BC07EF6CD92833BA9A3C /* [CP] Check Pods Manifest.lock */ = {
-			isa = PBXShellScriptBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-			);
-			inputFileListPaths = (
-			);
-			inputPaths = (
-				"${PODS_PODFILE_DIR_PATH}/Podfile.lock",
-				"${PODS_ROOT}/Manifest.lock",
-			);
-			name = "[CP] Check Pods Manifest.lock";
-			outputFileListPaths = (
-			);
-			outputPaths = (
-				"$(DERIVED_FILE_DIR)/Pods-LiDARDepth-checkManifestLockResult.txt",
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-			shellPath = /bin/sh;
-			shellScript = "diff \"${PODS_PODFILE_DIR_PATH}/Podfile.lock\" \"${PODS_ROOT}/Manifest.lock\" > /dev/null\nif [ $? != 0 ] ; then\n    # print error to STDERR\n    echo \"error: The sandbox is not in sync with the Podfile.lock. Run 'pod install' or update your CocoaPods installation.\" >&2\n    exit 1\nfi\n# This output is used by Xcode 'outputs' to avoid re-running this script phase.\necho \"SUCCESS\" > \"${SCRIPT_OUTPUT_FILE_0}\"\n";
-			showEnvVarsInLog = 0;
-		};
-/* End PBXShellScriptBuildPhase section */
-
 /* Begin PBXSourcesBuildPhase section */
 		AE921D22270D7B02000E95C6 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				6D3000112D05349300BE4446 /* StreamProtocol.swift in Sources */,
+				6D3000122D05349300BE4446 /* FrameEncoder.swift in Sources */,
+				6D3000132D05349300BE4446 /* StreamTransport.swift in Sources */,
 				AEAC8EBD27291512001CC1D5 /* CVPixelBuffer+Extension.swift in Sources */,
 				AE9AD78D270ECD01001218B2 /* CameraController.swift in Sources */,
 				AE9AD789270ECC86001218B2 /* shaders.metal in Sources */,
 				AE2C81C62739620E001BDCC7 /* MetalTextureViewColor.swift in Sources */,
 				AED0C8F52753C969006E3F11 /* MetalPointCloud.swift in Sources */,
-				6D2845352D05349300BE4446 /* CocoaAsyncSocketHandler.m in Sources */,
-				6D2845362D05349300BE4446 /* SocketManager.swift in Sources */,
-				AE2C81C1273818FF001BDCC7 /* MetalTextureColorZap.swift in Sources */,
 				AE5D416F2756041300B2513E /* MetalEnvironment.swift in Sources */,
-				6DA885A22D02BC0B0019948C /* DataStorage.swift in Sources */,
 				AE8A362E27313F9C000B43A7 /* MetalContentView.swift in Sources */,
-				AE2C81C427396203001BDCC7 /* MetalTextureColorThresholdDepth.swift in Sources */,
 				AEE83E902743EFE900790BF9 /* DepthOverlay.swift in Sources */,
 				AE2C81C927396765001BDCC7 /* View+Extensions.swift in Sources */,
-				AEC8871D272ED13C00ED6FCC /* ZoomOnTap.swift in Sources */,
 				AE2C81C52739620A001BDCC7 /* MetalTextureViewDepth.swift in Sources */,
 				AE921D2C270D7B02000E95C6 /* ContentView.swift in Sources */,
 				AED300A5271D6D18008F6007 /* CameraManager.swift in Sources */,
-				AE2C81C3273961FF001BDCC7 /* MetalTextureView.swift in Sources */,
 				AE921D2A270D7B02000E95C6 /* iLiDARAPP.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -346,7 +269,7 @@
 /* Begin XCBuildConfiguration section */
 		AE921D32270D7B04000E95C6 /* Debug */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = 94EA54C8E6C296497920BFBC /* Pods-LiDARDepth.debug.xcconfig */;
+			baseConfigurationReference = 9ED80CBFEB14F0F0F5121BC6 /* SampleCode.xcconfig */;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ANALYZER_NONNULL = YES;
@@ -396,7 +319,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 15.4;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -408,7 +331,7 @@
 		};
 		AE921D33270D7B04000E95C6 /* Release */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = 1B199E7825E205895A37B6BB /* Pods-LiDARDepth.release.xcconfig */;
+			baseConfigurationReference = 9ED80CBFEB14F0F0F5121BC6 /* SampleCode.xcconfig */;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ANALYZER_NONNULL = YES;
@@ -452,7 +375,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 15.4;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				SDKROOT = iphoneos;
@@ -464,46 +387,41 @@
 		};
 		AE921D35270D7B04000E95C6 /* Debug */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = 94EA54C8E6C296497920BFBC /* Pods-LiDARDepth.debug.xcconfig */;
+			baseConfigurationReference = 9ED80CBFEB14F0F0F5121BC6 /* SampleCode.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 3;
 				DEVELOPMENT_ASSET_PATHS = "\"iLiDAR/Preview Content\"";
 				DEVELOPMENT_TEAM = XV7S59RY7F;
 				ENABLE_PREVIEWS = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = iLiDAR/Info.plist;
-				INFOPLIST_KEY_NSCameraUsageDescription = "";
-				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "";
-				INFOPLIST_KEY_NSMicrophoneUsageDescription = "";
-				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "";
+				INFOPLIST_KEY_NSCameraUsageDescription = "iLiDAR uses the rear camera and LiDAR scanner to stream synchronized RGB-D frames.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "iLiDAR streams real-time RGB-D sensor data to your computer over USB or local Wi-Fi.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
-				INFOPLIST_KEY_UILaunchStoryboardName = "Launch Screen";
-				INFOPLIST_KEY_UIMainStoryboardFile = "";
-				INFOPLIST_KEY_UIRequiredDeviceCapabilities = armv7;
+				INFOPLIST_KEY_UIRequiredDeviceCapabilities = arm64;
 				INFOPLIST_KEY_UIRequiresFullScreen = YES;
 				INFOPLIST_KEY_UIStatusBarHidden = YES;
-				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
-				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
-				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = UIInterfaceOrientationPortrait;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = UIInterfaceOrientationPortrait;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 2.0;
 				PRODUCT_BUNDLE_IDENTIFIER = "com.example.apple-samplecode.iLiDAR${SAMPLE_CODE_DISAMBIGUATOR}";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_INSTALL_OBJC_HEADER = NO;
-				SWIFT_OBJC_BRIDGING_HEADER = "Network/iLiDAR-Bridging-Header.h";
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -512,46 +430,41 @@
 		};
 		AE921D36270D7B04000E95C6 /* Release */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = 1B199E7825E205895A37B6BB /* Pods-LiDARDepth.release.xcconfig */;
+			baseConfigurationReference = 9ED80CBFEB14F0F0F5121BC6 /* SampleCode.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 3;
 				DEVELOPMENT_ASSET_PATHS = "\"iLiDAR/Preview Content\"";
 				DEVELOPMENT_TEAM = XV7S59RY7F;
 				ENABLE_PREVIEWS = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = iLiDAR/Info.plist;
-				INFOPLIST_KEY_NSCameraUsageDescription = "";
-				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "";
-				INFOPLIST_KEY_NSMicrophoneUsageDescription = "";
-				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "";
+				INFOPLIST_KEY_NSCameraUsageDescription = "iLiDAR uses the rear camera and LiDAR scanner to stream synchronized RGB-D frames.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "iLiDAR streams real-time RGB-D sensor data to your computer over USB or local Wi-Fi.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
-				INFOPLIST_KEY_UILaunchStoryboardName = "Launch Screen";
-				INFOPLIST_KEY_UIMainStoryboardFile = "";
-				INFOPLIST_KEY_UIRequiredDeviceCapabilities = armv7;
+				INFOPLIST_KEY_UIRequiredDeviceCapabilities = arm64;
 				INFOPLIST_KEY_UIRequiresFullScreen = YES;
 				INFOPLIST_KEY_UIStatusBarHidden = YES;
-				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
-				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
-				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = UIInterfaceOrientationPortrait;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = UIInterfaceOrientationPortrait;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 2.0;
 				PRODUCT_BUNDLE_IDENTIFIER = "com.example.apple-samplecode.iLiDAR${SAMPLE_CODE_DISAMBIGUATOR}";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_INSTALL_OBJC_HEADER = NO;
-				SWIFT_OBJC_BRIDGING_HEADER = "Network/iLiDAR-Bridging-Header.h";
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};

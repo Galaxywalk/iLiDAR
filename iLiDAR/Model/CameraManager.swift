@@ -1,114 +1,103 @@
-/*
-See the LICENSE.txt file for this sample’s licensing information.
-
-Abstract:
-An object that connects the camera controller and the views.
-*/
-
-// Modified by Bo Liang in 2024.
-
+import AVFoundation
+import Combine
 import Foundation
 import SwiftUI
-import Combine
-import simd
-import AVFoundation
 
-class CameraManager: ObservableObject, CaptureDataReceiver {
+final class CameraManager: ObservableObject, CaptureDataReceiver {
+    let capturedData = CameraCapturedData()
+    let transport = StreamTransport()
+    let controller: CameraController
 
-    var capturedData: CameraCapturedData
+    @Published var dataAvailable = false
+    @Published var errorMessage: String?
+
     @Published var isFilteringDepth: Bool {
         didSet {
+            UserDefaults.standard.set(isFilteringDepth, forKey: Keys.filtering)
             controller.isFilteringEnabled = isFilteringDepth
+            syncStreamConfig()
         }
     }
-    @Published var orientation = UIDevice.current.orientation // 使用当前设备方向
-    @Published var waitingForCapture = false
-    @Published var processingCapturedResult = false
-    @Published var dataAvailable = false
-    
-    @Published var enableNetworkTransfer: Bool = false
-    @Published var eventName: String = ""
-    @Published var transmissionFrequency: Int = 4 { // 默认4 FPS
+
+    @Published var isStreamingEnabled: Bool {
         didSet {
-            controller.transmissionFrequency = transmissionFrequency
+            UserDefaults.standard.set(isStreamingEnabled, forKey: Keys.streaming)
+            syncStreamConfig()
         }
     }
-    
-    let controller: CameraController
-    var cancellables = Set<AnyCancellable>()
-    var session: AVCaptureSession { controller.captureSession }
-    
+
+    @Published var targetFPS: Int {
+        didSet {
+            UserDefaults.standard.set(targetFPS, forKey: Keys.fps)
+            syncStreamConfig()
+        }
+    }
+
+    @Published var jpegQuality: Float {
+        didSet {
+            UserDefaults.standard.set(jpegQuality, forKey: Keys.jpegQuality)
+            syncStreamConfig()
+        }
+    }
+
+    @Published var useLZ4Compression: Bool {
+        didSet {
+            UserDefaults.standard.set(useLZ4Compression, forKey: Keys.lz4)
+            syncStreamConfig()
+        }
+    }
+
+    private enum Keys {
+        static let filtering = "ilidar.depthFiltering"
+        static let streaming = "ilidar.streamingEnabled"
+        static let fps = "ilidar.targetFPS"
+        static let jpegQuality = "ilidar.jpegQuality"
+        static let lz4 = "ilidar.useLZ4"
+    }
+
     init() {
-        // Create an object to store the captured data for the views to present.
-        capturedData = CameraCapturedData()
-        controller = CameraController()
-        controller.isFilteringEnabled = true
-        controller.startStream()
-        isFilteringDepth = controller.isFilteringEnabled
-        
-        // Ensure transmission frequency is set correctly
-        transmissionFrequency = controller.transmissionFrequency
-        
-        enableNetworkTransfer = controller.enableNetworkTransfer
-        controller.$enableNetworkTransfer
-            .receive(on: DispatchQueue.main)
-            .assign(to: \.enableNetworkTransfer, on:self)
-            .store(in: &cancellables)
-        controller.$eventName
-            .receive(on: DispatchQueue.main)
-            .assign(to: \.eventName, on: self)
-            .store(in: &cancellables)
-        
-        // 移除设备方向监听，因为应用已锁定为竖屏
-        // NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification).sink { _ in
-        //     DispatchQueue.main.async {
-        //         self.orientation = UIDevice.current.orientation
-        //     }
-        // }.store(in: &cancellables)
-        
+        let defaults = UserDefaults.standard
+        let savedFiltering = defaults.object(forKey: Keys.filtering) as? Bool ?? true
+        let savedStreaming = defaults.object(forKey: Keys.streaming) as? Bool ?? true
+        let savedFPS = defaults.object(forKey: Keys.fps) as? Int ?? 15
+        let savedQuality = defaults.object(forKey: Keys.jpegQuality) as? Float ?? 0.5
+        let savedLZ4 = defaults.object(forKey: Keys.lz4) as? Bool ?? true
+
+        self.isFilteringDepth = savedFiltering
+        self.isStreamingEnabled = savedStreaming
+        self.targetFPS = max(1, min(30, savedFPS))
+        self.jpegQuality = max(0.2, min(0.9, savedQuality))
+        self.useLZ4Compression = savedLZ4
+
+        self.controller = CameraController(transport: transport)
+        self.errorMessage = controller.configurationErrorMessage
+
+        controller.isFilteringEnabled = savedFiltering
+        syncStreamConfig()
         controller.delegate = self
-    }
-    
-    func toggleNetworkTransfer() {
-        controller.toggleNetworkTransfer()
-    }
-    
-    func startPhotoCapture() {
-        controller.capturePhoto()
-        waitingForCapture = true
-    }
-    
-    func resumeStream() {
         controller.startStream()
-        processingCapturedResult = false
-        waitingForCapture = false
     }
-    
-    func onNewPhotoData(capturedData: CameraCapturedData) {
-        // Because the views hold a reference to `capturedData`, the app updates each texture separately.
-        self.capturedData.depth = capturedData.depth
-        self.capturedData.colorY = capturedData.colorY
-        self.capturedData.colorCbCr = capturedData.colorCbCr
-        self.capturedData.cameraIntrinsics = capturedData.cameraIntrinsics
-        self.capturedData.cameraReferenceDimensions = capturedData.cameraReferenceDimensions
-        waitingForCapture = false
-        processingCapturedResult = true
+
+    private func syncStreamConfig() {
+        controller.updateStreamConfig(
+            enabled: isStreamingEnabled,
+            targetFPS: targetFPS,
+            jpegQuality: jpegQuality,
+            useLZ4: useLZ4Compression
+        )
     }
-    
+
     func onNewData(capturedData: CameraCapturedData) {
-        DispatchQueue.main.async {
-            if !self.processingCapturedResult {
-                // Because the views hold a reference to `capturedData`, the app updates each texture separately.
-                self.capturedData.depth = capturedData.depth
-                self.capturedData.colorY = capturedData.colorY
-                self.capturedData.colorCbCr = capturedData.colorCbCr
-                self.capturedData.cameraIntrinsics = capturedData.cameraIntrinsics
-                self.capturedData.cameraReferenceDimensions = capturedData.cameraReferenceDimensions
-                if self.dataAvailable == false {
-                    self.dataAvailable = true
-                }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.capturedData.depth = capturedData.depth
+            self.capturedData.colorY = capturedData.colorY
+            self.capturedData.colorCbCr = capturedData.colorCbCr
+            self.capturedData.cameraIntrinsics = capturedData.cameraIntrinsics
+            self.capturedData.cameraReferenceDimensions = capturedData.cameraReferenceDimensions
+            if !self.dataAvailable {
+                self.dataAvailable = true
             }
         }
     }
-   
 }

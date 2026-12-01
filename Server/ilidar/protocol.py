@@ -1,0 +1,300 @@
+"""ILDR v2 binary wire protocol encoder, decoder, and RGBDFrame data model."""
+
+from __future__ import annotations
+
+import io
+import json
+import struct
+from dataclasses import dataclass
+from enum import IntEnum, IntFlag
+
+import lz4.block
+import numpy as np
+from PIL import Image
+
+MAGIC = b"ILDR"
+PROTOCOL_VERSION = 2
+
+ENVELOPE_STRUCT = struct.Struct(">4sBBHII")  # 16 bytes
+FRAME_HEADER_STRUCT = struct.Struct(">QQHHHH8fII")  # 64 bytes
+
+
+class ProtocolError(ValueError):
+    """Raised when an invalid or unsupported ILDR stream packet is encountered."""
+
+
+class MsgType(IntEnum):
+    SESSION_INFO = 0x01
+    RGBD_FRAME = 0x02
+    HEARTBEAT = 0x03
+
+
+class FrameFlags(IntFlag):
+    NONE = 0
+    DEPTH_LZ4 = 1 << 0
+    DEPTH_SMOOTHED = 1 << 1
+
+
+@dataclass(slots=True, frozen=True)
+class SessionInfo:
+    device: str
+    session_id: str
+    protocol: int = PROTOCOL_VERSION
+
+
+@dataclass(slots=True)
+class RGBDFrame:
+    frame_id: int
+    timestamp_ns: int
+    rgb: np.ndarray  # (H, W, 3) uint8
+    depth: np.ndarray  # (h, w) float32 in meters
+    K_rgb: np.ndarray  # (3, 3) float32
+    K_depth: np.ndarray  # (3, 3) float32
+    depth_smoothed: bool = False
+    rgb_jpeg: bytes | None = None
+
+    @property
+    def timestamp(self) -> float:
+        """Hardware capture presentation timestamp in seconds."""
+        return self.timestamp_ns * 1e-9
+
+    def to_pointcloud(
+        self,
+        min_depth: float = 0.1,
+        max_depth: float = 10.0,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Back-project depth map into colored 3D camera-frame points.
+
+        Returns:
+            points: (N, 3) float32 array in meters (+X right, +Y down, +Z forward).
+            colors: (N, 3) uint8 RGB array aligned with each 3D point.
+        """
+        dh, dw = self.depth.shape
+        rh, rw, _ = self.rgb.shape
+
+        valid = np.isfinite(self.depth) & (self.depth >= min_depth) & (self.depth <= max_depth)
+        vs, us = np.nonzero(valid)
+        if vs.size == 0:
+            return np.empty((0, 3), dtype=np.float32), np.empty((0, 3), dtype=np.uint8)
+
+        z = self.depth[vs, us]
+        fx, fy = float(self.K_depth[0, 0]), float(self.K_depth[1, 1])
+        cx, cy = float(self.K_depth[0, 2]), float(self.K_depth[1, 2])
+
+        x = (us.astype(np.float32) - cx) * z / max(fx, 1e-6)
+        y = (vs.astype(np.float32) - cy) * z / max(fy, 1e-6)
+        points = np.stack((x, y, z), axis=-1).astype(np.float32, copy=False)
+
+        rgb_u = np.clip((us.astype(np.float32) * (rw / dw)).astype(np.int32), 0, rw - 1)
+        rgb_v = np.clip((vs.astype(np.float32) * (rh / dh)).astype(np.int32), 0, rh - 1)
+        colors = self.rgb[rgb_v, rgb_u]
+        return points, colors
+
+
+def make_intrinsics_matrix(fx: float, fy: float, cx: float, cy: float) -> np.ndarray:
+    return np.array(
+        [[fx, 0.0, cx], [0.0, fy, cy], [0.0, 0.0, 1.0]],
+        dtype=np.float32,
+    )
+
+
+def encode_session_info(device: str, session_id: str) -> bytes:
+    header = json.dumps(
+        {"device": device, "session_id": session_id, "protocol": PROTOCOL_VERSION}
+    ).encode("utf-8")
+    envelope = ENVELOPE_STRUCT.pack(
+        MAGIC,
+        PROTOCOL_VERSION,
+        MsgType.SESSION_INFO,
+        0,
+        len(header),
+        0,
+    )
+    return envelope + header
+
+
+def encode_heartbeat() -> bytes:
+    return ENVELOPE_STRUCT.pack(MAGIC, PROTOCOL_VERSION, MsgType.HEARTBEAT, 0, 0, 0)
+
+
+def encode_rgbd_frame(
+    *,
+    frame_id: int,
+    timestamp_ns: int,
+    rgb_jpeg: bytes,
+    rgb_size_wh: tuple[int, int],
+    depth_f16: np.ndarray,
+    k_rgb: tuple[float, float, float, float],
+    k_depth: tuple[float, float, float, float],
+    use_lz4: bool = True,
+    depth_smoothed: bool = False,
+) -> bytes:
+    if depth_f16.dtype != np.float16 or depth_f16.ndim != 2:
+        raise ValueError("depth_f16 must be a 2D float16 numpy array")
+
+    depth_h, depth_w = depth_f16.shape
+    rgb_w, rgb_h = rgb_size_wh
+    raw_depth = np.ascontiguousarray(depth_f16, dtype="<f2").tobytes()
+
+    flags = FrameFlags.DEPTH_SMOOTHED if depth_smoothed else FrameFlags.NONE
+    depth_payload = raw_depth
+    if use_lz4 and raw_depth:
+        compressed = lz4.block.compress(raw_depth, store_size=False)
+        if 0 < len(compressed) < len(raw_depth):
+            depth_payload = compressed
+            flags |= FrameFlags.DEPTH_LZ4
+
+    frame_header = FRAME_HEADER_STRUCT.pack(
+        frame_id,
+        timestamp_ns,
+        rgb_w,
+        rgb_h,
+        depth_w,
+        depth_h,
+        *k_rgb,
+        *k_depth,
+        len(rgb_jpeg),
+        len(depth_payload),
+    )
+    envelope = ENVELOPE_STRUCT.pack(
+        MAGIC,
+        PROTOCOL_VERSION,
+        MsgType.RGBD_FRAME,
+        int(flags),
+        FRAME_HEADER_STRUCT.size,
+        len(rgb_jpeg) + len(depth_payload),
+    )
+    return envelope + frame_header + rgb_jpeg + depth_payload
+
+
+def decode_rgbd_frame(
+    flags: FrameFlags,
+    buf: bytes | bytearray,
+    header_offset: int = 0,
+    payload_len: int | None = None,
+) -> RGBDFrame:
+    (
+        frame_id,
+        timestamp_ns,
+        rgb_w,
+        rgb_h,
+        depth_w,
+        depth_h,
+        fx_r,
+        fy_r,
+        cx_r,
+        cy_r,
+        fx_d,
+        fy_d,
+        cx_d,
+        cy_d,
+        rgb_size,
+        depth_size,
+    ) = FRAME_HEADER_STRUCT.unpack_from(buf, header_offset)
+
+    if payload_len is not None and (rgb_size + depth_size) != payload_len:
+        raise ProtocolError(
+            f"Payload length mismatch: header={rgb_size + depth_size}, envelope={payload_len}"
+        )
+
+    p_start = header_offset + FRAME_HEADER_STRUCT.size
+    rgb_end = p_start + rgb_size
+    depth_end = rgb_end + depth_size
+
+    rgb_bytes = bytes(buf[p_start:rgb_end])
+    depth_bytes = bytes(buf[rgb_end:depth_end])
+
+    expected_depth_bytes = depth_w * depth_h * 2
+    if flags & FrameFlags.DEPTH_LZ4:
+        raw_depth = lz4.block.decompress(depth_bytes, uncompressed_size=expected_depth_bytes)
+    else:
+        raw_depth = depth_bytes
+
+    if len(raw_depth) != expected_depth_bytes:
+        raise ProtocolError(
+            f"Depth byte count mismatch: expected={expected_depth_bytes}, got={len(raw_depth)}"
+        )
+
+    depth = np.frombuffer(raw_depth, dtype="<f2").astype(np.float32).reshape((depth_h, depth_w))
+    with Image.open(io.BytesIO(rgb_bytes)) as img:
+        rgb = np.asarray(img.convert("RGB"), dtype=np.uint8)
+
+    if rgb.shape[0] != rgb_h or rgb.shape[1] != rgb_w:
+        raise ProtocolError(
+            f"Decoded RGB shape {rgb.shape[:2]} does not match header {(rgb_h, rgb_w)}"
+        )
+
+    return RGBDFrame(
+        frame_id=frame_id,
+        timestamp_ns=timestamp_ns,
+        rgb=rgb,
+        depth=depth,
+        K_rgb=make_intrinsics_matrix(fx_r, fy_r, cx_r, cy_r),
+        K_depth=make_intrinsics_matrix(fx_d, fy_d, cx_d, cy_d),
+        depth_smoothed=bool(flags & FrameFlags.DEPTH_SMOOTHED),
+        rgb_jpeg=rgb_bytes,
+    )
+
+
+class StreamUnpacker:
+    """Zero-quadratic-copy incremental stream parser for ILDR v2 packets."""
+
+    _COMPACT_THRESHOLD = 65536
+
+    def __init__(self) -> None:
+        self._buf = bytearray()
+        self._pos = 0
+
+    def feed(self, chunk: bytes) -> list[SessionInfo | RGBDFrame]:
+        if not chunk:
+            return []
+        self._buf.extend(chunk)
+        out: list[SessionInfo | RGBDFrame] = []
+
+        while True:
+            available = len(self._buf) - self._pos
+            if available < ENVELOPE_STRUCT.size:
+                break
+
+            magic, version, raw_type, raw_flags, header_len, payload_len = (
+                ENVELOPE_STRUCT.unpack_from(self._buf, self._pos)
+            )
+            if magic != MAGIC:
+                raise ProtocolError(f"Invalid stream magic: {magic!r}")
+            if version != PROTOCOL_VERSION:
+                raise ProtocolError(f"Unsupported protocol version: {version}")
+
+            total_size = ENVELOPE_STRUCT.size + header_len + payload_len
+            if available < total_size:
+                break
+
+            h_start = self._pos + ENVELOPE_STRUCT.size
+            p_start = h_start + header_len
+            p_end = p_start + payload_len
+
+            msg_type = MsgType(raw_type)
+            flags = FrameFlags(raw_flags)
+
+            if msg_type == MsgType.SESSION_INFO:
+                meta = json.loads(self._buf[h_start:p_start].decode("utf-8"))
+                out.append(
+                    SessionInfo(
+                        device=str(meta.get("device", "unknown")),
+                        session_id=str(meta.get("session_id", "")),
+                        protocol=int(meta.get("protocol", PROTOCOL_VERSION)),
+                    )
+                )
+            elif msg_type == MsgType.RGBD_FRAME:
+                if header_len != FRAME_HEADER_STRUCT.size:
+                    raise ProtocolError(f"Invalid RGBD header size: {header_len}")
+                out.append(decode_rgbd_frame(flags, self._buf, h_start, payload_len))
+            elif msg_type == MsgType.HEARTBEAT:
+                pass
+
+            self._pos = p_end
+
+        if self._pos >= self._COMPACT_THRESHOLD or self._pos == len(self._buf):
+            del self._buf[: self._pos]
+            self._pos = 0
+
+        return out

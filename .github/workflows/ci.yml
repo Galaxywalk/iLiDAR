@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+jobs:
+  python-sdk:
+    name: Python SDK & Protocol Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install package and dev dependencies
+        run: pip install --no-input -e ".[dev]"
+      - name: Lint with Ruff
+        run: ruff check Server tests
+      - name: Run pytest suite
+        run: pytest -v
+
+  ios-build:
+    name: iOS Xcode Build (arm64 Device SDK)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Show Xcode version
+        run: xcodebuild -version
+      - name: Build iLiDAR for generic iOS device (no signing)
+        run: |
+          xcodebuild \
+            -project iLiDAR.xcodeproj \
+            -scheme iLiDAR \
+            -configuration Debug \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
