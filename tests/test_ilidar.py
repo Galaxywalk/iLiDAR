@@ -121,6 +121,17 @@ def test_pointcloud_backprojection(
     assert colors.shape == points.shape and colors.dtype == np.uint8
     assert np.all((points[:, 2] >= 0.5) & (points[:, 2] <= 3.0))
 
+    upright = frame.upright()
+    assert upright.rgb.shape == (1920, 1440, 3)
+    assert upright.depth.shape == (320, 240)
+    pts_up, _ = upright.to_pointcloud(min_depth=0.5, max_depth=3.0)
+    assert pts_up.shape == points.shape
+    np.testing.assert_allclose(
+        np.sort(np.linalg.norm(pts_up, axis=1)),
+        np.sort(np.linalg.norm(points, axis=1)),
+        rtol=1e-5,
+    )
+
 
 def test_tcp_pull_and_listen_modes_plus_recording(
     sample_payloads: tuple[bytes, tuple[int, int], np.ndarray],

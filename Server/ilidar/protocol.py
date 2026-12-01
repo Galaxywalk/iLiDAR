@@ -58,6 +58,33 @@ class RGBDFrame:
         """Hardware capture presentation timestamp in seconds."""
         return self.timestamp_ns * 1e-9
 
+    def upright(self) -> RGBDFrame:
+        """Rotate sensor-landscape buffers 90 deg clockwise into upright portrait coordinates."""
+        rh, _rw, _ = self.rgb.shape
+        dh, _dw = self.depth.shape
+        k_rgb_rot = make_intrinsics_matrix(
+            float(self.K_rgb[1, 1]),
+            float(self.K_rgb[0, 0]),
+            float((rh - 1) - self.K_rgb[1, 2]),
+            float(self.K_rgb[0, 2]),
+        )
+        k_depth_rot = make_intrinsics_matrix(
+            float(self.K_depth[1, 1]),
+            float(self.K_depth[0, 0]),
+            float((dh - 1) - self.K_depth[1, 2]),
+            float(self.K_depth[0, 2]),
+        )
+        return RGBDFrame(
+            frame_id=self.frame_id,
+            timestamp_ns=self.timestamp_ns,
+            rgb=np.ascontiguousarray(np.rot90(self.rgb, k=-1)),
+            depth=np.ascontiguousarray(np.rot90(self.depth, k=-1)),
+            K_rgb=k_rgb_rot,
+            K_depth=k_depth_rot,
+            depth_smoothed=self.depth_smoothed,
+            rgb_jpeg=None,
+        )
+
     def to_pointcloud(
         self,
         min_depth: float = 0.1,

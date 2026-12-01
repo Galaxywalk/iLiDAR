@@ -7,6 +7,7 @@ import simd
 
 protocol CaptureDataReceiver: AnyObject {
     func onNewData(capturedData: CameraCapturedData)
+    func onConfigurationError(_ message: String)
 }
 
 final class CameraCapturedData {
@@ -33,13 +34,16 @@ final class CameraCapturedData {
 
 final class CameraController: NSObject {
     enum ConfigurationError: LocalizedError {
+        case cameraPermissionDenied
         case lidarDeviceUnavailable
         case requiredFormatUnavailable
 
         var errorDescription: String? {
             switch self {
+            case .cameraPermissionDenied:
+                return "Camera access is denied. Enable Camera access in Settings > iLiDAR."
             case .lidarDeviceUnavailable:
-                return "LiDAR rear camera is unavailable on this device."
+                return "LiDAR rear camera is unavailable on this device (requires iPhone Pro / iPad Pro)."
             case .requiredFormatUnavailable:
                 return "Required 1920x1440 RGB + Float16 LiDAR depth format is unavailable."
             }
@@ -53,6 +57,7 @@ final class CameraController: NSObject {
     private let videoQueue = DispatchQueue(label: "com.ilidar.capture", qos: .userInteractive)
     private let sessionQueue = DispatchQueue(label: "com.ilidar.session", qos: .userInitiated)
 
+    private var isSessionConfigured = false
     private var depthDataOutput: AVCaptureDepthDataOutput?
     private var videoDataOutput: AVCaptureVideoDataOutput?
     private var outputVideoSync: AVCaptureDataOutputSynchronizer?
@@ -71,7 +76,6 @@ final class CameraController: NSObject {
 
     private var frameCounter: UInt64 = 0
     private var lastTransmissionTime: TimeInterval = 0
-    private(set) var configurationErrorMessage: String?
 
     var isFilteringEnabled: Bool {
         get { configLock.withLock { _isFilteringEnabled } }
@@ -103,11 +107,57 @@ final class CameraController: NSObject {
             nil,
             &textureCache
         )
+    }
 
-        do {
-            try setupSession()
-        } catch {
-            configurationErrorMessage = error.localizedDescription
+    func startStream() {
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .authorized:
+            configureAndStartOnSessionQueue()
+        case .notDetermined:
+            AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
+                guard let self else { return }
+                if granted {
+                    self.configureAndStartOnSessionQueue()
+                } else {
+                    self.reportError(ConfigurationError.cameraPermissionDenied)
+                }
+            }
+        case .denied, .restricted:
+            reportError(ConfigurationError.cameraPermissionDenied)
+        @unknown default:
+            reportError(ConfigurationError.cameraPermissionDenied)
+        }
+    }
+
+    func stopStream() {
+        sessionQueue.async { [weak self] in
+            guard let self, self.captureSession.isRunning else { return }
+            self.captureSession.stopRunning()
+        }
+    }
+
+    private func configureAndStartOnSessionQueue() {
+        sessionQueue.async { [weak self] in
+            guard let self else { return }
+            if !self.isSessionConfigured {
+                do {
+                    try self.setupSession()
+                    self.isSessionConfigured = true
+                } catch {
+                    self.reportError(error)
+                    return
+                }
+            }
+            if !self.captureSession.isRunning {
+                self.captureSession.startRunning()
+            }
+        }
+    }
+
+    private func reportError(_ error: Error) {
+        let message = error.localizedDescription
+        DispatchQueue.main.async { [weak self] in
+            self?.delegate?.onConfigurationError(message)
         }
     }
 
@@ -167,21 +217,6 @@ final class CameraController: NSObject {
         if let connection = videoOut.connection(with: .video),
            connection.isCameraIntrinsicMatrixDeliverySupported {
             connection.isCameraIntrinsicMatrixDeliveryEnabled = true
-        }
-    }
-
-    func startStream() {
-        guard configurationErrorMessage == nil else { return }
-        sessionQueue.async { [weak self] in
-            guard let self, !self.captureSession.isRunning else { return }
-            self.captureSession.startRunning()
-        }
-    }
-
-    func stopStream() {
-        sessionQueue.async { [weak self] in
-            guard let self, self.captureSession.isRunning else { return }
-            self.captureSession.stopRunning()
         }
     }
 }

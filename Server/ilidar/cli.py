@@ -1,4 +1,4 @@
-"""Command-line interface for iLiDAR streaming, discovery, and recording."""
+"""Command-line interface for iLiDAR streaming, live preview, discovery, and recording."""
 
 from __future__ import annotations
 
@@ -9,11 +9,58 @@ from pathlib import Path
 
 import numpy as np
 
+from .protocol import RGBDFrame
 from .stream import DEFAULT_PORT, LiDARStream, SessionRecorder, discover_devices, load_recording
 
 
-def _run_stream(stream_obj: LiDARStream, record_dir: str | None, max_frames: int | None) -> int:
+class _LivePreview:
+    """Lightweight side-by-side Matplotlib viewer (imported lazily when --preview is enabled)."""
+
+    def __init__(self) -> None:
+        import matplotlib.pyplot as plt
+
+        self._plt = plt
+        plt.ion()
+        self._fig, (self._ax_rgb, self._ax_depth) = plt.subplots(1, 2, figsize=(11, 4.8))
+        self._fig.canvas.manager.set_window_title("iLiDAR Live RGB-D Stream")
+        self._im_rgb = None
+        self._im_depth = None
+
+    def update(self, frame: RGBDFrame) -> bool:
+        if not self._plt.fignum_exists(self._fig.number):
+            return False
+        view = frame.upright()
+        if self._im_rgb is None:
+            self._im_rgb = self._ax_rgb.imshow(view.rgb)
+            self._ax_rgb.set_title("RGB")
+            self._ax_rgb.axis("off")
+            self._im_depth = self._ax_depth.imshow(
+                view.depth, cmap="plasma", vmin=0.1, vmax=5.0, interpolation="nearest"
+            )
+            self._ax_depth.set_title("LiDAR Depth (m)")
+            self._ax_depth.axis("off")
+            self._fig.colorbar(self._im_depth, ax=self._ax_depth, fraction=0.046, pad=0.04)
+            self._fig.tight_layout()
+        else:
+            self._im_rgb.set_data(view.rgb)
+            self._im_depth.set_data(view.depth)
+
+        self._fig.canvas.draw_idle()
+        self._fig.canvas.flush_events()
+        return True
+
+    def close(self) -> None:
+        self._plt.close(self._fig)
+
+
+def _run_stream(
+    stream_obj: LiDARStream,
+    record_dir: str | None,
+    max_frames: int | None,
+    preview: bool,
+) -> int:
     recorder = SessionRecorder(record_dir) if record_dir else None
+    viewer = _LivePreview() if preview else None
     count = 0
     window_start = time.monotonic()
     window_frames = 0
@@ -24,6 +71,9 @@ def _run_stream(stream_obj: LiDARStream, record_dir: str | None, max_frames: int
                 if recorder is not None:
                     recorder.write_session(s.session_info)
                     recorder.write_frame(frame)
+
+                if viewer is not None and not viewer.update(frame):
+                    break
 
                 count += 1
                 window_frames += 1
@@ -49,6 +99,9 @@ def _run_stream(stream_obj: LiDARStream, record_dir: str | None, max_frames: int
                     break
     except KeyboardInterrupt:
         print("\nStopped by user.")
+    finally:
+        if viewer is not None:
+            viewer.close()
 
     if recorder is not None:
         print(f"Saved {recorder.frames_written} frames to {Path(record_dir).resolve()}")
@@ -64,6 +117,7 @@ def main(argv: list[str] | None = None) -> int:
     p_connect.add_argument("--usb", action="store_true", help="Connect via localhost iproxy tunnel")
     p_connect.add_argument("--port", type=int, default=DEFAULT_PORT)
     p_connect.add_argument("--timeout", type=float, default=5.0)
+    p_connect.add_argument("--preview", action="store_true", help="Open live RGB-D preview window")
     p_connect.add_argument("--record", default=None, help="Directory to record .npz frames")
     p_connect.add_argument("--max-frames", type=int, default=None)
 
@@ -71,6 +125,7 @@ def main(argv: list[str] | None = None) -> int:
     p_listen.add_argument("--host", default="0.0.0.0")
     p_listen.add_argument("--port", type=int, default=DEFAULT_PORT)
     p_listen.add_argument("--no-bonjour", action="store_true")
+    p_listen.add_argument("--preview", action="store_true", help="Open live RGB-D preview window")
     p_listen.add_argument("--record", default=None, help="Directory to record .npz frames")
     p_listen.add_argument("--max-frames", type=int, default=None)
 
@@ -114,7 +169,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             s = LiDARStream(port=args.port, mode="auto", timeout=args.timeout)
             print("Searching USB (127.0.0.1) and Bonjour LAN...")
-        return _run_stream(s, args.record, args.max_frames)
+        return _run_stream(s, args.record, args.max_frames, args.preview)
 
     if args.command == "listen":
         bonjour_state = "off" if args.no_bonjour else "on"
@@ -125,7 +180,7 @@ def main(argv: list[str] | None = None) -> int:
             mode="listen",
             advertise=not args.no_bonjour,
         )
-        return _run_stream(s, args.record, args.max_frames)
+        return _run_stream(s, args.record, args.max_frames, args.preview)
 
     return 1
 

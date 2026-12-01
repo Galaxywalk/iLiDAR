@@ -145,7 +145,7 @@ final class StreamTransport: ObservableObject {
                 listener.stateUpdateHandler = { [weak self] newState in
                     guard let self else { return }
                     switch newState {
-                    case .ready:
+                    case .ready, .waiting:
                         if !self.hasReadyConnection {
                             self.publishState(.listening(port: listenPort))
                         }

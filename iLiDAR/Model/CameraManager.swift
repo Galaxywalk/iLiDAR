@@ -70,7 +70,6 @@ final class CameraManager: ObservableObject, CaptureDataReceiver {
         self.useLZ4Compression = savedLZ4
 
         self.controller = CameraController(transport: transport)
-        self.errorMessage = controller.configurationErrorMessage
 
         controller.isFilteringEnabled = savedFiltering
         syncStreamConfig()
@@ -85,6 +84,10 @@ final class CameraManager: ObservableObject, CaptureDataReceiver {
             jpegQuality: jpegQuality,
             useLZ4: useLZ4Compression
         )
+    }
+
+    func onConfigurationError(_ message: String) {
+        errorMessage = message
     }
 
     func onNewData(capturedData: CameraCapturedData) {
