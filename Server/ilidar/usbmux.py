@@ -101,12 +101,15 @@ def _send_plist(sock: socket.socket, payload: dict, tag: int = 1) -> None:
 def _recv_plist(sock: socket.socket) -> dict:
     raw_header = _recv_exact(sock, HEADER_STRUCT.size)
     total_len, _version, msg_type, _tag = HEADER_STRUCT.unpack(raw_header)
-    if total_len < HEADER_STRUCT.size:
+    if total_len < HEADER_STRUCT.size or total_len > 4 * 1024 * 1024:
         raise USBMuxError(f"Invalid usbmuxd packet length: {total_len}")
     if msg_type != MSG_PLIST:
         raise USBMuxError(f"Unsupported usbmuxd message type: {msg_type}")
     body = _recv_exact(sock, total_len - HEADER_STRUCT.size)
-    data = plistlib.loads(body)
+    try:
+        data = plistlib.loads(body)
+    except plistlib.InvalidFileException as exc:
+        raise USBMuxError(f"Malformed plist XML from usbmuxd: {exc}") from exc
     if not isinstance(data, dict):
         raise USBMuxError("Malformed plist response from usbmuxd")
     return data
@@ -224,37 +227,45 @@ def connect_usb_device(
             raise USBMuxError(f"No USB iOS device matching serial '{serial}' found via usbmuxd")
         raise USBMuxError("No USB-connected iPhone/iPad detected via usbmuxd")
 
-    target = devices[0]
-    sock = _open_mux_socket(addr, timeout=max(0.5, timeout))
-    try:
-        port_be = ((port << 8) & 0xFF00) | ((port >> 8) & 0x00FF)
-        _send_plist(
-            sock,
-            {
-                "MessageType": "Connect",
-                "ClientVersionString": "ilidar-2.1",
-                "ProgName": "ilidar",
-                "DeviceID": target.device_id,
-                "PortNumber": port_be,
-            },
-            tag=3,
-        )
-        resp = _recv_plist(sock)
-        if resp.get("MessageType") != "Result":
-            raise USBMuxError(f"Unexpected usbmuxd Connect response: {resp}")
-        code = int(resp.get("Number", -1))
-        if code != 0:
-            if code in (2, 3):
-                raise ConnectionRefusedError(
-                    f"USB device {target.serial or target.device_id} refused TCP port {port}"
-                )
-            raise USBMuxError(f"usbmuxd Connect failed with error code {code}")
+    port_be = ((port << 8) & 0xFF00) | ((port >> 8) & 0x00FF)
+    last_error: Exception | None = None
 
-        sock.settimeout(None)
-        return sock, target
-    except BaseException:
-        sock.close()
-        raise
+    for target in devices:
+        sock = _open_mux_socket(addr, timeout=max(0.5, timeout))
+        try:
+            _send_plist(
+                sock,
+                {
+                    "MessageType": "Connect",
+                    "ClientVersionString": "ilidar-2.1",
+                    "ProgName": "ilidar",
+                    "DeviceID": target.device_id,
+                    "PortNumber": port_be,
+                },
+                tag=3,
+            )
+            resp = _recv_plist(sock)
+            if resp.get("MessageType") != "Result":
+                raise USBMuxError(f"Unexpected usbmuxd Connect response: {resp}")
+            code = int(resp.get("Number", -1))
+            if code != 0:
+                if code in (2, 3):
+                    raise ConnectionRefusedError(
+                        f"USB device {target.serial or target.device_id} refused TCP port {port}"
+                    )
+                raise USBMuxError(f"usbmuxd Connect failed with error code {code}")
+
+            sock.settimeout(None)
+            return sock, target
+        except (ConnectionRefusedError, USBMuxError) as exc:
+            sock.close()
+            last_error = exc
+        except BaseException:
+            sock.close()
+            raise
+
+    assert last_error is not None
+    raise last_error
 
 
 def format_usb_troubleshooting(port: int) -> str:

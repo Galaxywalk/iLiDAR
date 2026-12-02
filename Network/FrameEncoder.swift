@@ -59,6 +59,7 @@ final class FrameEncoder {
 
     private var vtSession: VTCompressionSession?
     private var transferSession: VTPixelTransferSession?
+    private var pixelBufferPool: CVPixelBufferPool?
     private var vtWidth: Int = 0
     private var vtHeight: Int = 0
     private var lastAppliedBitrate: Int = 0
@@ -118,12 +119,13 @@ final class FrameEncoder {
         targetFPS: Int,
         quality: Float,
         depthSmoothed: Bool,
+        isStillValid: @escaping () -> Bool,
         completion: @escaping (Data?) -> Void
     ) {
         let gate = CompletionGate(completion)
 
         encodeQueue.async { [weak self] in
-            guard let self else {
+            guard let self, isStillValid() else {
                 gate.complete(nil)
                 return
             }
@@ -157,6 +159,8 @@ final class FrameEncoder {
 
             if self.submitHEVCFrame(
                 colorBuffer: colorBuffer,
+                srcWidth: srcWidth,
+                srcHeight: srcHeight,
                 dstWidth: rgbWidth,
                 dstHeight: rgbHeight,
                 frameID: frameID,
@@ -169,6 +173,7 @@ final class FrameEncoder {
                 targetFPS: targetFPS,
                 quality: quality,
                 depthSmoothed: depthSmoothed,
+                isStillValid: isStillValid,
                 gate: gate
             ) {
                 return
@@ -188,6 +193,10 @@ final class FrameEncoder {
             }
 
             self.packetQueue.async {
+                guard isStillValid() else {
+                    gate.complete(nil)
+                    return
+                }
                 let packet = StreamProtocol.encodeRGBDFrame(
                     frameID: frameID,
                     timestampNs: timestampNs,
@@ -212,6 +221,8 @@ final class FrameEncoder {
 
     private func submitHEVCFrame(
         colorBuffer: CVPixelBuffer,
+        srcWidth: Int,
+        srcHeight: Int,
         dstWidth: Int,
         dstHeight: Int,
         frameID: UInt64,
@@ -224,6 +235,7 @@ final class FrameEncoder {
         targetFPS: Int,
         quality: Float,
         depthSmoothed: Bool,
+        isStillValid: @escaping () -> Bool,
         gate: CompletionGate
     ) -> Bool {
         guard !hevcUnavailable else { return false }
@@ -237,14 +249,14 @@ final class FrameEncoder {
             return false
         }
 
-        // Copy/scale into encoder's own pixel buffer pool immediately so AVCaptureSession's
+        // Copy/scale into encoder's own exact-size pixel buffer pool so AVCaptureSession's
         // finite IOSurface camera pool is released in < 0.3 ms and never starves.
-        guard let encoderInput = copyOrScaleToPoolBuffer(
-            colorBuffer,
-            width: dstWidth,
-            height: dstHeight,
-            session: session
-        ) else {
+        let encoderInput: CVPixelBuffer
+        if let pooled = copyOrScaleToPoolBuffer(colorBuffer, width: dstWidth, height: dstHeight) {
+            encoderInput = pooled
+        } else if srcWidth == dstWidth && srcHeight == dstHeight {
+            encoderInput = colorBuffer
+        } else {
             return false
         }
 
@@ -279,23 +291,34 @@ final class FrameEncoder {
                 gate.complete(nil)
                 return
             }
-            guard !cbFlags.contains(.frameDropped),
-                  let sampleBuffer,
-                  CMSampleBufferDataIsReady(sampleBuffer),
-                  let hevc = Self.extractHEVCAnnexB(from: sampleBuffer) else {
+            if cbFlags.contains(.frameDropped) {
                 if forceKeyframe {
                     self?.requestKeyframe()
                 }
                 gate.complete(nil)
                 return
             }
+            guard let sampleBuffer,
+                  CMSampleBufferDataIsReady(sampleBuffer),
+                  let hevc = Self.extractHEVCAnnexB(from: sampleBuffer) else {
+                // Encoded picture was not packaged; force next frame to re-anchor reference chain
+                self?.requestKeyframe()
+                gate.complete(nil)
+                return
+            }
 
-            guard let self else {
+            guard let self, isStillValid() else {
+                self?.requestKeyframe()
                 gate.complete(nil)
                 return
             }
 
             self.packetQueue.async {
+                guard isStillValid() else {
+                    self.requestKeyframe()
+                    gate.complete(nil)
+                    return
+                }
                 let packet = StreamProtocol.encodeRGBDFrame(
                     frameID: frameID,
                     timestampNs: timestampNs,
@@ -363,6 +386,16 @@ final class FrameEncoder {
             kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary
         ]
 
+        var createdPool: CVPixelBufferPool?
+        let poolAttrs: [CFString: Any] = [kCVPixelBufferPoolMinimumBufferCountKey: 3]
+        CVPixelBufferPoolCreate(
+            kCFAllocatorDefault,
+            poolAttrs as CFDictionary,
+            sourceAttrs as CFDictionary,
+            &createdPool
+        )
+        self.pixelBufferPool = createdPool
+
         var created: VTCompressionSession?
         let status = VTCompressionSessionCreate(
             allocator: kCFAllocatorDefault,
@@ -377,17 +410,19 @@ final class FrameEncoder {
             compressionSessionOut: &created
         )
         guard status == noErr, let session = created else {
+            pixelBufferPool = nil
             return nil
         }
 
         let fps = max(1, min(30, targetFPS))
+        let gopFrames = max(2, min(30, fps))
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_RealTime, value: kCFBooleanTrue)
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxFrameDelayCount, value: 0 as CFNumber)
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_HEVC_Main_AutoLevel)
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: fps as CFNumber)
-        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: 30 as CFNumber)
-        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, value: 2.0 as CFNumber)
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: gopFrames as CFNumber)
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, value: 1.5 as CFNumber)
 
         applyDynamicBitrateIfNeeded(
             session: session,
@@ -427,6 +462,8 @@ final class FrameEncoder {
 
         let deltaRatio = Double(abs(targetBitrate - lastAppliedBitrate)) / Double(max(lastAppliedBitrate, 1))
         if force || deltaRatio >= 0.20 {
+            let gopFrames = max(2, min(30, fps))
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: gopFrames as CFNumber)
             VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: targetBitrate as CFNumber)
             let byteLimitPerSec = Int(Double(targetBitrate) * 1.5 / 8.0)
             let dataRateLimits = [byteLimitPerSec as NSNumber, 1.0 as NSNumber] as CFArray
@@ -441,6 +478,7 @@ final class FrameEncoder {
             VTCompressionSessionInvalidate(vtSession)
             self.vtSession = nil
         }
+        pixelBufferPool = nil
         vtWidth = 0
         vtHeight = 0
         lastAppliedBitrate = 0
@@ -450,8 +488,7 @@ final class FrameEncoder {
     private func copyOrScaleToPoolBuffer(
         _ source: CVPixelBuffer,
         width: Int,
-        height: Int,
-        session: VTCompressionSession
+        height: Int
     ) -> CVPixelBuffer? {
         if transferSession == nil {
             var created: VTPixelTransferSession?
@@ -462,7 +499,7 @@ final class FrameEncoder {
         guard let transfer = transferSession else { return nil }
 
         var dstBuffer: CVPixelBuffer?
-        if let pool = VTCompressionSessionGetPixelBufferPool(session) {
+        if let pool = pixelBufferPool {
             CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &dstBuffer)
         }
         if dstBuffer == nil {

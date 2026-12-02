@@ -210,7 +210,10 @@ def delta_shuffle_compress_lz4(depth_f16: np.ndarray) -> bytes | None:
 
 def delta_unshuffle_decompress_lz4(compressed: bytes, word_count: int) -> np.ndarray:
     raw_len = word_count * 2
-    shuffled = lz4.block.decompress(compressed, uncompressed_size=raw_len)
+    try:
+        shuffled = lz4.block.decompress(compressed, uncompressed_size=raw_len)
+    except lz4.block.LZ4BlockError as exc:
+        raise ProtocolError(f"Corrupt LZ4 depth block: {exc}") from exc
     if len(shuffled) != raw_len:
         raise ProtocolError(f"Depth byte count mismatch: expected={raw_len}, got={len(shuffled)}")
     delta_u8 = np.frombuffer(shuffled, dtype=np.uint8).reshape(2, word_count).T.copy()
@@ -303,6 +306,11 @@ def decode_rgbd_frame(
         depth_size,
     ) = FRAME_HEADER_STRUCT.unpack_from(buf, header_offset)
 
+    if rgb_w == 0 or rgb_h == 0 or depth_w == 0 or depth_h == 0:
+        raise ProtocolError(
+            f"Invalid zero frame dimensions: rgb={(rgb_w, rgb_h)}, depth={(depth_w, depth_h)}"
+        )
+
     if payload_len is not None and (rgb_size + depth_size) != payload_len:
         raise ProtocolError(
             f"Payload length mismatch: header={rgb_size + depth_size}, envelope={payload_len}"
@@ -342,8 +350,11 @@ def decode_rgbd_frame(
         rgb = decoded_rgb
         saved_jpeg: bytes | None = None
     else:
-        with Image.open(io.BytesIO(rgb_bytes)) as img:
-            rgb = np.asarray(img.convert("RGB"), dtype=np.uint8)
+        try:
+            with Image.open(io.BytesIO(rgb_bytes)) as img:
+                rgb = np.asarray(img.convert("RGB"), dtype=np.uint8)
+        except OSError as exc:
+            raise ProtocolError(f"Corrupt JPEG RGB payload: {exc}") from exc
         saved_jpeg = rgb_bytes
 
     if rgb.shape[0] != rgb_h or rgb.shape[1] != rgb_w:
@@ -367,6 +378,7 @@ class StreamUnpacker:
     """Zero-quadratic-copy incremental stream parser for ILDR v2 packets."""
 
     _COMPACT_THRESHOLD = 65536
+    _MAX_PACKET_SIZE = 32 * 1024 * 1024  # 32 MB sanity bound
 
     def __init__(self) -> None:
         self._buf = bytearray()
@@ -393,6 +405,8 @@ class StreamUnpacker:
                 raise ProtocolError(f"Unsupported protocol version: {version}")
 
             total_size = ENVELOPE_STRUCT.size + header_len + payload_len
+            if total_size > self._MAX_PACKET_SIZE:
+                raise ProtocolError(f"Packet exceeds maximum allowed size ({total_size} bytes)")
             if available < total_size:
                 break
 
@@ -400,12 +414,18 @@ class StreamUnpacker:
             p_start = h_start + header_len
             p_end = p_start + payload_len
 
-            msg_type = MsgType(raw_type)
+            try:
+                msg_type = MsgType(raw_type)
+            except ValueError as exc:
+                raise ProtocolError(f"Unknown message type: {raw_type:#x}") from exc
             flags = FrameFlags(raw_flags)
 
             if msg_type == MsgType.SESSION_INFO:
                 self._hevc_decoder.reset()
-                meta = json.loads(self._buf[h_start:p_start].decode("utf-8"))
+                try:
+                    meta = json.loads(self._buf[h_start:p_start].decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    raise ProtocolError(f"Corrupt SESSION_INFO JSON: {exc}") from exc
                 out.append(
                     SessionInfo(
                         device=str(meta.get("device", "unknown")),

@@ -4,6 +4,7 @@ import CoreVideo
 import Foundation
 import Metal
 import QuartzCore
+import UIKit
 import simd
 
 protocol CaptureDataReceiver: AnyObject {
@@ -32,6 +33,7 @@ final class CameraController: NSObject {
 
     private let videoQueue = DispatchQueue(label: "com.ilidar.capture", qos: .userInteractive)
     private var textureCache: CVMetalTextureCache?
+    private var lifecycleObservers: [NSObjectProtocol] = []
 
     #if targetEnvironment(simulator)
     private var simulatorTimer: DispatchSourceTimer?
@@ -73,8 +75,10 @@ final class CameraController: NSObject {
     private var _rgbResolution: RGBResolution = .w960
     private var _jpegQuality: Float = 0.45
     private var _isFilteringEnabled: Bool = true
+    private var _forceImmediateSend: Bool = true
 
     private var frameCounter: UInt64 = 0
+    private var uiFrameCounter: UInt64 = 0
     private var lastTransmissionTime: TimeInterval = 0
 
     var isFilteringEnabled: Bool {
@@ -96,6 +100,9 @@ final class CameraController: NSObject {
             _targetFPS = max(1, min(30, targetFPS))
             _rgbResolution = rgbResolution
             _jpegQuality = max(0.1, min(0.95, jpegQuality))
+            if wasDisabled {
+                _forceImmediateSend = true
+            }
             return wasDisabled
         }
         if resumed {
@@ -108,7 +115,11 @@ final class CameraController: NSObject {
         super.init()
 
         transport.onPeerConnected = { [weak self] in
-            self?.encoder.requestKeyframe()
+            guard let self else { return }
+            self.configLock.withLock {
+                self._forceImmediateSend = true
+            }
+            self.encoder.requestKeyframe()
         }
 
         CVMetalTextureCacheCreate(
@@ -118,6 +129,30 @@ final class CameraController: NSObject {
             nil,
             &textureCache
         )
+
+        #if !targetEnvironment(simulator)
+        let activeObs = NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            self?.resumeSessionIfNeeded()
+        }
+        let interruptObs = NotificationCenter.default.addObserver(
+            forName: AVCaptureSession.interruptionEndedNotification,
+            object: captureSession,
+            queue: nil
+        ) { [weak self] _ in
+            self?.resumeSessionIfNeeded()
+        }
+        lifecycleObservers = [activeObs, interruptObs]
+        #endif
+    }
+
+    deinit {
+        for obs in lifecycleObservers {
+            NotificationCenter.default.removeObserver(obs)
+        }
     }
 
     func startStream() {
@@ -166,6 +201,10 @@ final class CameraController: NSObject {
         timestampNs: UInt64
     ) {
         if let cache = textureCache {
+            uiFrameCounter &+= 1
+            if uiFrameCounter % 120 == 0 {
+                CVMetalTextureCacheFlush(cache, 0)
+            }
             let captured = CameraCapturedData(
                 depth: depthBuffer.texture(withFormat: .r16Float, planeIndex: 0, addToCache: cache),
                 colorY: colorBuffer.texture(withFormat: .r8Unorm, planeIndex: 0, addToCache: cache),
@@ -174,21 +213,24 @@ final class CameraController: NSObject {
             delegate?.onNewData(capturedData: captured)
         }
 
-        let (streamingEnabled, fps, rgbRes, quality, smoothed) = configLock.withLock {
-            (_isStreamingEnabled, _targetFPS, _rgbResolution, _jpegQuality, _isFilteringEnabled)
+        let (streamingEnabled, fps, rgbRes, quality, smoothed, forceImmediate) = configLock.withLock {
+            let immediate = _forceImmediateSend
+            _forceImmediateSend = false
+            return (_isStreamingEnabled, _targetFPS, _rgbResolution, _jpegQuality, _isFilteringEnabled, immediate)
         }
         guard streamingEnabled else { return }
 
         let now = CACurrentMediaTime()
-        if fps < 30 {
+        if !forceImmediate && fps < 30 {
             let minInterval = (1.0 / Double(fps)) * 0.92
             guard now - lastTransmissionTime >= minInterval else { return }
         }
 
-        guard transport.tryAcquireSendSlot() else { return }
+        guard let slotGeneration = transport.tryAcquireSendSlot() else { return }
         lastTransmissionTime = now
         frameCounter &+= 1
         let currentFrameID = frameCounter
+        let transportRef = transport
 
         encoder.encodeAsync(
             frameID: currentFrameID,
@@ -200,13 +242,13 @@ final class CameraController: NSObject {
             rgbResolution: rgbRes,
             targetFPS: fps,
             quality: quality,
-            depthSmoothed: smoothed
-        ) { [weak self] packet in
-            guard let self else { return }
+            depthSmoothed: smoothed,
+            isStillValid: { transportRef.isGenerationActive(slotGeneration) }
+        ) { packet in
             if let packet {
-                self.transport.sendEncodedPacket(packet)
+                transportRef.sendEncodedPacket(packet, for: slotGeneration)
             } else {
-                self.transport.releaseSendSlot()
+                transportRef.releaseSendSlot(for: slotGeneration)
             }
         }
     }
@@ -214,6 +256,13 @@ final class CameraController: NSObject {
 
 #if !targetEnvironment(simulator)
 extension CameraController: AVCaptureDataOutputSynchronizerDelegate {
+    fileprivate func resumeSessionIfNeeded() {
+        sessionQueue.async { [weak self] in
+            guard let self, self.isSessionConfigured, !self.captureSession.isRunning else { return }
+            self.captureSession.startRunning()
+        }
+    }
+
     fileprivate func configureAndStartOnSessionQueue() {
         sessionQueue.async { [weak self] in
             guard let self else { return }

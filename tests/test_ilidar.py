@@ -282,6 +282,15 @@ def test_cross_platform_usbmuxd_list_and_stream_tunnel(
                                     },
                                 },
                                 {
+                                    "DeviceID": 4,
+                                    "MessageType": "Attached",
+                                    "Properties": {
+                                        "ConnectionType": "USB",
+                                        "SerialNumber": "IPAD-IDLE-0001",
+                                        "ProductID": 0x12A8,
+                                    },
+                                },
+                                {
                                     "DeviceID": 5,
                                     "MessageType": "Attached",
                                     "Properties": {
@@ -308,17 +317,16 @@ def test_cross_platform_usbmuxd_list_and_stream_tunnel(
     worker.start()
     try:
         devs = list_usb_devices(mux_address=mux_addr)
-        assert len(devs) == 1
-        assert devs[0].device_id == 5
-        assert devs[0].serial == "00008130-ABCDEF123456"
+        assert [d.device_id for d in devs] == [4, 5]
 
+        # Device 4 refuses :5678; client automatically falls through to Device 5
         with ilidar.LiDARStream.usb(port=5678, mux_address=mux_addr) as s:
             frames = list(s)
             assert s.host == "usb:00008130"
             assert s.session_info is not None
             assert s.session_info.device == "iPhone 16 Pro USB"
             assert [f.frame_id for f in frames] == [7]
-            assert observed_connect_ports == [5678]
+            assert observed_connect_ports == [5678, 5678]
 
         with pytest.raises(ConnectionRefusedError):
             with ilidar.LiDARStream.usb(port=9999, mux_address=mux_addr):
@@ -329,10 +337,49 @@ def test_cross_platform_usbmuxd_list_and_stream_tunnel(
         worker.join(timeout=2.0)
 
 
-def test_invalid_magic_raises() -> None:
+def test_protocol_bounds_and_corrupt_packet_guards() -> None:
     unpacker = StreamUnpacker()
     with pytest.raises(ProtocolError, match="Invalid stream magic"):
         unpacker.feed(b"BAD!" + b"\x00" * 16)
+
+    oversized = ENVELOPE_STRUCT.pack(b"ILDR", 2, 2, 0, 64, 64 * 1024 * 1024)
+    with pytest.raises(ProtocolError, match="exceeds maximum"):
+        StreamUnpacker().feed(oversized)
+
+    bad_type = ENVELOPE_STRUCT.pack(b"ILDR", 2, 0x7F, 0, 0, 0)
+    with pytest.raises(ProtocolError, match="Unknown message type"):
+        StreamUnpacker().feed(bad_type)
+
+    corrupt_jpeg_hdr = FRAME_HEADER_STRUCT.pack(
+        1, 1000, 16, 16, 4, 4, 10.0, 10.0, 8.0, 8.0, 5.0, 5.0, 2.0, 2.0, 4, 32
+    )
+    corrupt_pkt = (
+        ENVELOPE_STRUCT.pack(b"ILDR", 2, 2, 0, 64, 36)
+        + corrupt_jpeg_hdr
+        + b"NOTJ"
+        + (b"\x00" * 32)
+    )
+    with pytest.raises(ProtocolError, match="Corrupt JPEG"):
+        StreamUnpacker().feed(corrupt_pkt)
+
+
+def test_listen_mode_interruptible_close() -> None:
+    s = ilidar.LiDARStream(host="127.0.0.1", port=0, mode="listen", advertise=False)
+    err: list[BaseException] = []
+
+    def _wait_open() -> None:
+        try:
+            s.open()
+        except BaseException as exc:  # noqa: BLE001
+            err.append(exc)
+
+    t = threading.Thread(target=_wait_open, daemon=True)
+    t.start()
+    threading.Event().wait(0.15)
+    s.close()
+    t.join(timeout=1.5)
+    assert not t.is_alive()
+    assert len(err) == 1
 
 
 def test_pointcloud_backprojection(

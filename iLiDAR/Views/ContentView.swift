@@ -250,6 +250,9 @@ private struct SettingsSheet: View {
             .onAppear {
                 portText = String(transport.port)
             }
+            .onDisappear {
+                commitPort()
+            }
             .sheet(isPresented: $showingAddServer) {
                 AddServerSheet(transport: transport)
             }

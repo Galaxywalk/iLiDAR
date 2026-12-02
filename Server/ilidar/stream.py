@@ -96,6 +96,7 @@ class _BonjourAdvertiser:
         local_ip = _detect_lan_ipv4()
         if not local_ip:
             return
+        zc: Zeroconf | None = None
         try:
             zc = Zeroconf(ip_version=IPVersion.V4Only)
             info = ServiceInfo(
@@ -105,17 +106,18 @@ class _BonjourAdvertiser:
                 port=self._port,
                 server=f"{self._hostname}.local.",
             )
-            zc.register_service(info)
+            zc.register_service(info, allow_name_change=True)
             self._zc = zc
             self._info = info
-        except OSError:
-            pass
+        except Exception:  # noqa: BLE001
+            if zc is not None:
+                zc.close()
 
     def stop(self) -> None:
         if self._zc is not None and self._info is not None:
             try:
                 self._zc.unregister_service(self._info)
-            except OSError:
+            except Exception:  # noqa: BLE001
                 pass
             self._zc.close()
         self._zc = None
@@ -335,13 +337,23 @@ class LiDARStream:
         srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         srv.bind((bind_host, self.port))
         srv.listen(1)
+        srv.settimeout(0.5)
         self._server_sock = srv
         if self.advertise:
             self._advertiser = _BonjourAdvertiser(port=srv.getsockname()[1])
             self._advertiser.start()
-        conn, _ = srv.accept()
-        conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        return conn
+        try:
+            while not self._closed:
+                try:
+                    conn, _ = srv.accept()
+                    conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    return conn
+                except TimeoutError:
+                    continue
+            raise OSError("Listener closed")
+        except BaseException:
+            self.close()
+            raise
 
     @staticmethod
     def _dial(host: str, port: int, timeout: float) -> socket.socket:

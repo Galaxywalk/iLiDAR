@@ -85,16 +85,35 @@ final class CameraManager: ObservableObject, CaptureDataReceiver {
         )
     }
 
+    private let uiMailboxLock = NSLock()
+    private var pendingCapturedData: CameraCapturedData?
+    private var uiUpdateScheduled = false
+
     func onConfigurationError(_ message: String) {
         errorMessage = message
     }
 
     func onNewData(capturedData: CameraCapturedData) {
+        let shouldSchedule = uiMailboxLock.withLock { () -> Bool in
+            pendingCapturedData = capturedData
+            guard !uiUpdateScheduled else { return false }
+            uiUpdateScheduled = true
+            return true
+        }
+        guard shouldSchedule else { return }
+
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            self.capturedData.depth = capturedData.depth
-            self.capturedData.colorY = capturedData.colorY
-            self.capturedData.colorCbCr = capturedData.colorCbCr
+            let latest = self.uiMailboxLock.withLock { () -> CameraCapturedData? in
+                let item = self.pendingCapturedData
+                self.pendingCapturedData = nil
+                self.uiUpdateScheduled = false
+                return item
+            }
+            guard let latest else { return }
+            self.capturedData.depth = latest.depth
+            self.capturedData.colorY = latest.colorY
+            self.capturedData.colorCbCr = latest.colorCbCr
             if !self.dataAvailable {
                 self.dataAvailable = true
             }

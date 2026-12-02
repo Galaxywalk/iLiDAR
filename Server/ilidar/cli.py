@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from .protocol import RGBDFrame
+from .protocol import ProtocolError, RGBDFrame
 from .stream import DEFAULT_PORT, LiDARStream, SessionRecorder, discover_devices, load_recording
 from .usbmux import USBMuxError, list_usb_devices
 
@@ -86,16 +86,25 @@ class _LivePreview:
             self._fig.tight_layout(pad=0)
             self._plt.show(block=False)
 
+    def _is_cv2_window_open(self) -> bool:
+        assert self._cv2 is not None
+        try:
+            vis = self._cv2.getWindowProperty(self.WINDOW_TITLE, self._cv2.WND_PROP_VISIBLE)
+            return bool(vis >= 1)
+        except self._cv2.error:
+            return False
+
     def render(self, frame: RGBDFrame, fps: float) -> bool:
         self._ensure_open()
         canvas_rgb = _compose_preview_canvas(frame)
         dh, dw = frame.depth.shape
         center_d = float(frame.depth[dh // 2, dw // 2])
+        center_str = f"{center_d:.2f}m" if (np.isfinite(center_d) and center_d > 0) else "--"
 
         if self._cv2 is not None:
             cv2 = self._cv2
             bgr = cv2.cvtColor(canvas_rgb, cv2.COLOR_RGB2BGR)
-            hud = f"#{frame.frame_id}  {fps:.1f} FPS  Center: {center_d:.2f}m"
+            hud = f"#{frame.frame_id}  {fps:.1f} FPS  Center: {center_str}"
             cv2.putText(
                 bgr, hud, (16, 32), cv2.FONT_HERSHEY_SIMPLEX, 0.75, (0, 255, 128), 2, cv2.LINE_AA
             )
@@ -103,9 +112,7 @@ class _LivePreview:
             key = cv2.waitKey(1) & 0xFF
             if key in (27, ord("q"), ord("Q")):
                 return False
-            if cv2.getWindowProperty(self.WINDOW_TITLE, cv2.WND_PROP_VISIBLE) < 1:
-                return False
-            return True
+            return self._is_cv2_window_open()
 
         assert self._plt is not None and self._fig is not None
         if not self._plt.fignum_exists(self._fig.number):
@@ -126,9 +133,7 @@ class _LivePreview:
             key = self._cv2.waitKey(5) & 0xFF
             if key in (27, ord("q"), ord("Q")):
                 return False
-            if self._cv2.getWindowProperty(self.WINDOW_TITLE, self._cv2.WND_PROP_VISIBLE) < 1:
-                return False
-            return True
+            return self._is_cv2_window_open()
         if self._plt is not None and self._fig is not None:
             if not self._plt.fignum_exists(self._fig.number):
                 return False
@@ -138,8 +143,12 @@ class _LivePreview:
     def close(self) -> None:
         if not self._window_opened:
             return
+        self._window_opened = False
         if self._cv2 is not None:
-            self._cv2.destroyAllWindows()
+            try:
+                self._cv2.destroyAllWindows()
+            except self._cv2.error:
+                pass
         elif self._plt is not None and self._fig is not None:
             self._plt.close(self._fig)
 
@@ -214,7 +223,7 @@ def _run_stream(
     viewer = _LivePreview()
     last_rendered_id = -1
     try:
-        while not stop_event.is_set():
+        while True:
             with lock:
                 frame_to_draw = latest_frame
                 fps_to_draw = latest_fps
@@ -223,6 +232,8 @@ def _run_stream(
                 if not viewer.render(frame_to_draw, fps_to_draw):
                     stop_event.set()
                     break
+            elif stop_event.is_set():
+                break
             else:
                 if not viewer.pump_idle():
                     stop_event.set()
@@ -254,6 +265,9 @@ def _print_connection_error(exc: BaseException, stream_obj: LiDARStream) -> int:
             "       to `Listen (USB / Auto)` or run `ilidar listen --preview` on Mac.",
             file=sys.stderr,
         )
+        return 1
+    if isinstance(exc, ProtocolError):
+        print(f"\n[!] Stream protocol error: {exc}", file=sys.stderr)
         return 1
     if isinstance(exc, (TimeoutError, OSError)):
         print(f"\n[!] Network error: {exc}", file=sys.stderr)
@@ -302,7 +316,7 @@ def _run_headless(
                     break
     except KeyboardInterrupt:
         print("\nStopped by user.")
-    except OSError as exc:
+    except (OSError, ProtocolError) as exc:
         return _print_connection_error(exc, stream_obj)
 
     if recorder is not None and record_dir is not None:

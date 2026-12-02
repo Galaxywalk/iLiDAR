@@ -115,13 +115,15 @@ enum StreamProtocol {
         var shuffled = Data(count: byteCount)
         rawDepth.withUnsafeBytes { srcRaw in
             shuffled.withUnsafeMutableBytes { dstRaw in
-                guard let srcWords = srcRaw.baseAddress?.assumingMemoryBound(to: UInt16.self),
+                guard let srcBytes = srcRaw.baseAddress?.assumingMemoryBound(to: UInt8.self),
                       let dstBytes = dstRaw.baseAddress?.assumingMemoryBound(to: UInt8.self) else {
                     return
                 }
                 var prev: UInt16 = 0
                 for i in 0..<wordCount {
-                    let curr = UInt16(littleEndian: srcWords[i])
+                    let lo = UInt16(srcBytes[2 * i])
+                    let hi = UInt16(srcBytes[2 * i + 1]) << 8
+                    let curr = lo | hi
                     let delta = curr &- prev
                     prev = curr
                     dstBytes[i] = UInt8(truncatingIfNeeded: delta)
