@@ -53,28 +53,37 @@ enum TransportState: Equatable {
     }
 }
 
+final class StreamMetrics: ObservableObject {
+    @Published fileprivate(set) var sentFPS: Double = 0
+    @Published fileprivate(set) var throughputMBps: Double = 0
+}
+
 final class StreamTransport: ObservableObject {
     @Published var mode: ConnectionMode {
         didSet {
+            guard oldValue != mode else { return }
             UserDefaults.standard.set(mode.rawValue, forKey: Keys.mode)
-            if oldValue != mode {
-                applyCurrentMode()
-            }
+            applyCurrentMode()
         }
     }
     @Published var host: String {
-        didSet { UserDefaults.standard.set(host, forKey: Keys.host) }
+        didSet {
+            guard oldValue != host else { return }
+            UserDefaults.standard.set(host, forKey: Keys.host)
+        }
     }
     @Published var port: UInt16 {
-        didSet { UserDefaults.standard.set(Int(port), forKey: Keys.port) }
+        didSet {
+            guard oldValue != port else { return }
+            UserDefaults.standard.set(Int(port), forKey: Keys.port)
+        }
     }
     @Published private(set) var savedServers: [SavedServer] = []
 
     @Published private(set) var state: TransportState = .idle
     @Published private(set) var discoveredPeers: [DiscoveredPeer] = []
     @Published private(set) var localIPAddress: String?
-    @Published private(set) var sentFPS: Double = 0
-    @Published private(set) var throughputMBps: Double = 0
+    let metrics = StreamMetrics()
 
     private enum Keys {
         static let mode = "ilidar.connectionMode"
@@ -509,8 +518,8 @@ final class StreamTransport: ObservableObject {
         statsFramesSent = 0
         statsBytesSent = 0
         DispatchQueue.main.async { [weak self] in
-            self?.sentFPS = fps
-            self?.throughputMBps = mbps
+            self?.metrics.sentFPS = fps
+            self?.metrics.throughputMBps = mbps
         }
     }
 
@@ -519,8 +528,8 @@ final class StreamTransport: ObservableObject {
         statsFramesSent = 0
         statsBytesSent = 0
         DispatchQueue.main.async { [weak self] in
-            self?.sentFPS = 0
-            self?.throughputMBps = 0
+            self?.metrics.sentFPS = 0
+            self?.metrics.throughputMBps = 0
         }
     }
 

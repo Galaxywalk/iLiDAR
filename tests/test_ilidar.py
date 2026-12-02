@@ -202,6 +202,59 @@ def test_hevc_streaming_keyframe_sync_and_resolution_switch(
     assert replayed[0].rgb.shape == (480, 640, 3)
 
 
+def test_hevc_same_resolution_reinit_and_corrupt_packet_recovery(
+    sample_payloads: tuple[bytes, tuple[int, int], np.ndarray],
+) -> None:
+    _, _, depth_f16 = sample_payloads
+    seq_a = _encode_annexb_hevc_sequence(640, 480, 2)
+    seq_b = _encode_annexb_hevc_sequence(640, 480, 2)
+
+    corrupt_hevc_kf = encode_rgbd_frame(
+        frame_id=50,
+        timestamp_ns=500_000_000,
+        rgb_hevc=b"\x00\x00\x00\x01\x26\x01\xff\xff\xde\xad",
+        rgb_is_keyframe=True,
+        rgb_size_wh=(640, 480),
+        depth_f16=depth_f16,
+        k_rgb=(480.0, 480.0, 320.0, 240.0),
+        k_depth=(240.0, 240.0, 160.0, 120.0),
+    )
+
+    stream_bytes = (
+        b"".join(
+            encode_rgbd_frame(
+                frame_id=i + 1,
+                timestamp_ns=(i + 1) * 33_333_333,
+                rgb_hevc=annexb,
+                rgb_is_keyframe=is_kf,
+                rgb_size_wh=(640, 480),
+                depth_f16=depth_f16,
+                k_rgb=(480.0, 480.0, 320.0, 240.0),
+                k_depth=(240.0, 240.0, 160.0, 120.0),
+            )
+            for i, (annexb, is_kf) in enumerate(seq_a)
+        )
+        + corrupt_hevc_kf
+        + b"".join(
+            encode_rgbd_frame(
+                frame_id=i + 10,
+                timestamp_ns=(i + 10) * 200_000_000,
+                rgb_hevc=annexb,
+                rgb_is_keyframe=is_kf,
+                rgb_size_wh=(640, 480),
+                depth_f16=depth_f16,
+                k_rgb=(480.0, 480.0, 320.0, 240.0),
+                k_depth=(240.0, 240.0, 160.0, 120.0),
+            )
+            for i, (annexb, is_kf) in enumerate(seq_b)
+        )
+    )
+
+    unpacker = StreamUnpacker()
+    frames = [x for x in unpacker.feed(stream_bytes) if isinstance(x, RGBDFrame)]
+    assert [f.frame_id for f in frames] == [1, 2, 10, 11]
+
+
 def test_usbmux_address_resolution_windows_linux_macos(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("USBMUXD_SOCKET_ADDRESS", raising=False)
     monkeypatch.setattr(sys, "platform", "win32")

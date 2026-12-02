@@ -136,6 +136,16 @@ class _HEVCDecoder:
         self._size_wh = None
         self._synced = False
 
+    def _open_context(self, width: int, height: int) -> av.CodecContext:
+        ctx = av.CodecContext.create("hevc", "r")
+        ctx.thread_type = "SLICE"
+        ctx.flags |= av.codec.context.Flags.low_delay
+        ctx.open()
+        self._ctx = ctx
+        self._size_wh = (width, height)
+        self._synced = True
+        return ctx
+
     def decode(
         self,
         annexb_bytes: bytes,
@@ -143,29 +153,32 @@ class _HEVCDecoder:
         height: int,
         is_keyframe: bool,
     ) -> np.ndarray | None:
+        if not annexb_bytes:
+            return None
+
         if is_keyframe and self._size_wh not in (None, (width, height)):
             self.reset()
 
         if not self._synced:
             if not is_keyframe:
                 return None
-            self._synced = True
 
-        if self._ctx is None:
-            ctx = av.CodecContext.create("hevc", "r")
-            ctx.thread_type = "SLICE"
-            ctx.flags |= av.codec.context.Flags.low_delay
-            ctx.open()
-            self._ctx = ctx
-            self._size_wh = (width, height)
+        had_existing_ctx = self._ctx is not None
+        ctx = self._ctx if self._ctx is not None else self._open_context(width, height)
 
         try:
-            frames = self._ctx.decode(av.Packet(annexb_bytes))
-        except av.AVError as exc:
+            frames = ctx.decode(av.Packet(annexb_bytes))
+        except av.AVError:
             self.reset()
-            if is_keyframe:
-                raise ProtocolError(f"HEVC keyframe decode error: {exc}") from exc
-            return None
+            if is_keyframe and had_existing_ctx:
+                try:
+                    fresh_ctx = self._open_context(width, height)
+                    frames = fresh_ctx.decode(av.Packet(annexb_bytes))
+                except av.AVError:
+                    self.reset()
+                    return None
+            else:
+                return None
 
         if not frames:
             return None

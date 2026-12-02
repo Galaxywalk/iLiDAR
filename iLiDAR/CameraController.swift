@@ -16,15 +16,29 @@ final class CameraCapturedData {
     var depth: MTLTexture?
     var colorY: MTLTexture?
     var colorCbCr: MTLTexture?
+    private var cvColorY: CVMetalTexture?
+    private var cvColorCbCr: CVMetalTexture?
 
     init(
         depth: MTLTexture? = nil,
         colorY: MTLTexture? = nil,
-        colorCbCr: MTLTexture? = nil
+        colorCbCr: MTLTexture? = nil,
+        cvColorY: CVMetalTexture? = nil,
+        cvColorCbCr: CVMetalTexture? = nil
     ) {
         self.depth = depth
         self.colorY = colorY
         self.colorCbCr = colorCbCr
+        self.cvColorY = cvColorY
+        self.cvColorCbCr = cvColorCbCr
+    }
+
+    func replace(with other: CameraCapturedData) {
+        self.depth = other.depth
+        self.colorY = other.colorY
+        self.colorCbCr = other.colorCbCr
+        self.cvColorY = other.cvColorY
+        self.cvColorCbCr = other.cvColorCbCr
     }
 }
 
@@ -33,6 +47,10 @@ final class CameraController: NSObject {
 
     private let videoQueue = DispatchQueue(label: "com.ilidar.capture", qos: .userInteractive)
     private var textureCache: CVMetalTextureCache?
+    private var depthTextureRing: [MTLTexture] = []
+    private var depthRingWidth: Int = 0
+    private var depthRingHeight: Int = 0
+    private var depthRingIndex: Int = 0
     private var lifecycleObservers: [NSObjectProtocol] = []
 
     #if targetEnvironment(simulator)
@@ -193,6 +211,45 @@ final class CameraController: NSObject {
         #endif
     }
 
+    private func uploadDepthRingTexture(rawDepth: Data, width: Int, height: Int) -> MTLTexture? {
+        guard width > 0, height > 0 else { return nil }
+        if depthTextureRing.count != 3 || depthRingWidth != width || depthRingHeight != height {
+            let desc = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: .r16Float,
+                width: width,
+                height: height,
+                mipmapped: false
+            )
+            desc.usage = [.shaderRead]
+            desc.storageMode = .shared
+            var newRing: [MTLTexture] = []
+            for _ in 0..<3 {
+                if let tex = MetalEnvironment.shared.metalDevice.makeTexture(descriptor: desc) {
+                    newRing.append(tex)
+                }
+            }
+            guard newRing.count == 3 else { return nil }
+            depthTextureRing = newRing
+            depthRingWidth = width
+            depthRingHeight = height
+            depthRingIndex = 0
+        }
+
+        let texture = depthTextureRing[depthRingIndex]
+        depthRingIndex = (depthRingIndex + 1) % 3
+        let rowBytes = width * MemoryLayout<UInt16>.size
+        rawDepth.withUnsafeBytes { ptr in
+            guard let base = ptr.baseAddress else { return }
+            texture.replace(
+                region: MTLRegionMake2D(0, 0, width, height),
+                mipmapLevel: 0,
+                withBytes: base,
+                bytesPerRow: rowBytes
+            )
+        }
+        return texture
+    }
+
     fileprivate func processCapturedPair(
         colorBuffer: CVPixelBuffer,
         depthBuffer: CVPixelBuffer,
@@ -200,17 +257,27 @@ final class CameraController: NSObject {
         referenceDimensions: CGSize,
         timestampNs: UInt64
     ) {
+        let depthWidth = CVPixelBufferGetWidth(depthBuffer)
+        let depthHeight = CVPixelBufferGetHeight(depthBuffer)
+        guard let rawDepth = FrameEncoder.extractFloat16Depth(from: depthBuffer) else { return }
+
         if let cache = textureCache {
             uiFrameCounter &+= 1
-            if uiFrameCounter % 120 == 0 {
+            if uiFrameCounter % 30 == 0 {
                 CVMetalTextureCacheFlush(cache, 0)
             }
-            let captured = CameraCapturedData(
-                depth: depthBuffer.texture(withFormat: .r16Float, planeIndex: 0, addToCache: cache),
-                colorY: colorBuffer.texture(withFormat: .r8Unorm, planeIndex: 0, addToCache: cache),
-                colorCbCr: colorBuffer.texture(withFormat: .rg8Unorm, planeIndex: 1, addToCache: cache)
-            )
-            delegate?.onNewData(capturedData: captured)
+            if let depthTex = uploadDepthRingTexture(rawDepth: rawDepth, width: depthWidth, height: depthHeight),
+               let yPair = colorBuffer.metalTexturePair(withFormat: .r8Unorm, planeIndex: 0, addToCache: cache),
+               let uvPair = colorBuffer.metalTexturePair(withFormat: .rg8Unorm, planeIndex: 1, addToCache: cache) {
+                let captured = CameraCapturedData(
+                    depth: depthTex,
+                    colorY: yPair.texture,
+                    colorCbCr: uvPair.texture,
+                    cvColorY: yPair.cvTexture,
+                    cvColorCbCr: uvPair.cvTexture
+                )
+                delegate?.onNewData(capturedData: captured)
+            }
         }
 
         let (streamingEnabled, fps, rgbRes, quality, smoothed, forceImmediate) = configLock.withLock {
@@ -236,11 +303,12 @@ final class CameraController: NSObject {
             frameID: currentFrameID,
             timestampNs: timestampNs,
             colorBuffer: colorBuffer,
-            depthBuffer: depthBuffer,
+            rawDepth: rawDepth,
+            depthWidth: depthWidth,
+            depthHeight: depthHeight,
             intrinsics: intrinsics,
             referenceDimensions: referenceDimensions,
             rgbResolution: rgbRes,
-            targetFPS: fps,
             quality: quality,
             depthSmoothed: smoothed,
             isStillValid: { transportRef.isGenerationActive(slotGeneration) }

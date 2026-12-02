@@ -3,7 +3,11 @@ import Foundation
 import Metal
 
 extension CVPixelBuffer {
-    func texture(withFormat pixelFormat: MTLPixelFormat, planeIndex: Int, addToCache cache: CVMetalTextureCache) -> MTLTexture? {
+    func metalTexturePair(
+        withFormat pixelFormat: MTLPixelFormat,
+        planeIndex: Int,
+        addToCache cache: CVMetalTextureCache
+    ) -> (texture: MTLTexture, cvTexture: CVMetalTexture)? {
         let width = CVPixelBufferIsPlanar(self)
             ? CVPixelBufferGetWidthOfPlane(self, planeIndex)
             : CVPixelBufferGetWidth(self)
@@ -12,8 +16,8 @@ extension CVPixelBuffer {
             : CVPixelBufferGetHeight(self)
 
         var cvTexture: CVMetalTexture?
-        CVMetalTextureCacheCreateTextureFromImage(
-            nil,
+        let status = CVMetalTextureCacheCreateTextureFromImage(
+            kCFAllocatorDefault,
             cache,
             self,
             nil,
@@ -23,7 +27,11 @@ extension CVPixelBuffer {
             planeIndex,
             &cvTexture
         )
-        guard let texture = cvTexture else { return nil }
-        return CVMetalTextureGetTexture(texture)
+        guard status == kCVReturnSuccess,
+              let retained = cvTexture,
+              let mtlTexture = CVMetalTextureGetTexture(retained) else {
+            return nil
+        }
+        return (mtlTexture, retained)
     }
 }

@@ -11,6 +11,7 @@ final class CameraManager: ObservableObject, CaptureDataReceiver {
 
     @Published var isFilteringDepth: Bool {
         didSet {
+            guard isFilteringDepth != oldValue else { return }
             UserDefaults.standard.set(isFilteringDepth, forKey: Keys.filtering)
             controller.isFilteringEnabled = isFilteringDepth
             syncStreamConfig()
@@ -19,6 +20,7 @@ final class CameraManager: ObservableObject, CaptureDataReceiver {
 
     @Published var isStreamingEnabled: Bool {
         didSet {
+            guard isStreamingEnabled != oldValue else { return }
             UserDefaults.standard.set(isStreamingEnabled, forKey: Keys.streaming)
             syncStreamConfig()
         }
@@ -26,6 +28,7 @@ final class CameraManager: ObservableObject, CaptureDataReceiver {
 
     @Published var targetFPS: Int {
         didSet {
+            guard targetFPS != oldValue else { return }
             UserDefaults.standard.set(targetFPS, forKey: Keys.fps)
             syncStreamConfig()
         }
@@ -33,6 +36,7 @@ final class CameraManager: ObservableObject, CaptureDataReceiver {
 
     @Published var rgbResolution: RGBResolution {
         didSet {
+            guard rgbResolution != oldValue else { return }
             UserDefaults.standard.set(rgbResolution.rawValue, forKey: Keys.rgbWidth)
             syncStreamConfig()
         }
@@ -40,6 +44,7 @@ final class CameraManager: ObservableObject, CaptureDataReceiver {
 
     @Published var jpegQuality: Float {
         didSet {
+            guard abs(jpegQuality - oldValue) > 0.001 else { return }
             UserDefaults.standard.set(jpegQuality, forKey: Keys.jpegQuality)
             syncStreamConfig()
         }
@@ -111,9 +116,7 @@ final class CameraManager: ObservableObject, CaptureDataReceiver {
                 return item
             }
             guard let latest else { return }
-            self.capturedData.depth = latest.depth
-            self.capturedData.colorY = latest.colorY
-            self.capturedData.colorCbCr = latest.colorCbCr
+            self.capturedData.replace(with: latest)
             if !self.dataAvailable {
                 self.dataAvailable = true
             }
