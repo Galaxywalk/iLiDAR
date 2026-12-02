@@ -3,7 +3,7 @@ import MetalKit
 import SwiftUI
 
 struct DepthOverlay: View {
-    @ObservedObject var manager: CameraManager
+    let capturedData: CameraCapturedData
     var depthOpacity: Float = 0.42
     @Binding var maxDepth: Float
     @Binding var minDepth: Float
@@ -13,7 +13,7 @@ struct DepthOverlay: View {
             maxDepth: $maxDepth,
             minDepth: $minDepth,
             depthOpacity: depthOpacity,
-            capturedData: manager.capturedData
+            capturedData: capturedData
         )
     }
 }

@@ -4,12 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ilidar"
-version = "2.0.0"
-description = "Real-time RGB + LiDAR depth streaming SDK and CLI for iPhone"
+version = "2.1.0"
+description = "Real-time H.265 RGB + LiDAR depth streaming SDK and CLI for iPhone (USB & Wi-Fi)"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"
 dependencies = [
+    "av>=12.0.0",
     "lz4>=4.0.0",
     "numpy>=1.24.0",
     "Pillow>=9.0.0",

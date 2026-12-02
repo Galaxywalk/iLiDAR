@@ -1,4 +1,4 @@
-"""ILDR v2 binary wire protocol encoder, decoder, and RGBDFrame data model."""
+"""ILDR v2 binary wire protocol encoder, decoder (HEVC + JPEG + LZ4), and RGBDFrame model."""
 
 from __future__ import annotations
 
@@ -8,9 +8,13 @@ import struct
 from dataclasses import dataclass
 from enum import IntEnum, IntFlag
 
+import av
+import av.logging
 import lz4.block
 import numpy as np
 from PIL import Image
+
+av.logging.set_level(av.logging.ERROR)
 
 MAGIC = b"ILDR"
 PROTOCOL_VERSION = 2
@@ -32,6 +36,8 @@ class FrameFlags(IntFlag):
     NONE = 0
     DEPTH_LZ4 = 1 << 0
     DEPTH_SMOOTHED = 1 << 1
+    RGB_HEVC = 1 << 2
+    RGB_KEYFRAME = 1 << 3
 
 
 @dataclass(slots=True, frozen=True)
@@ -117,6 +123,68 @@ class RGBDFrame:
         return points, colors
 
 
+class _HEVCDecoder:
+    """Low-latency stateful Annex-B H.265/HEVC decoder backed by PyAV (bundled FFmpeg)."""
+
+    def __init__(self) -> None:
+        self._ctx: av.CodecContext | None = None
+        self._size_wh: tuple[int, int] | None = None
+        self._synced: bool = False
+
+    def reset(self) -> None:
+        self._ctx = None
+        self._size_wh = None
+        self._synced = False
+
+    def _open_context(self, width: int, height: int) -> av.CodecContext:
+        ctx = av.CodecContext.create("hevc", "r")
+        ctx.thread_type = "SLICE"
+        ctx.flags |= av.codec.context.Flags.low_delay
+        ctx.open()
+        self._ctx = ctx
+        self._size_wh = (width, height)
+        self._synced = True
+        return ctx
+
+    def decode(
+        self,
+        annexb_bytes: bytes,
+        width: int,
+        height: int,
+        is_keyframe: bool,
+    ) -> np.ndarray | None:
+        if not annexb_bytes:
+            return None
+
+        if is_keyframe and self._size_wh not in (None, (width, height)):
+            self.reset()
+
+        if not self._synced:
+            if not is_keyframe:
+                return None
+
+        had_existing_ctx = self._ctx is not None
+        ctx = self._ctx if self._ctx is not None else self._open_context(width, height)
+
+        try:
+            frames = ctx.decode(av.Packet(annexb_bytes))
+        except av.AVError:
+            self.reset()
+            if is_keyframe and had_existing_ctx:
+                try:
+                    fresh_ctx = self._open_context(width, height)
+                    frames = fresh_ctx.decode(av.Packet(annexb_bytes))
+                except av.AVError:
+                    self.reset()
+                    return None
+            else:
+                return None
+
+        if not frames:
+            return None
+        return frames[-1].to_ndarray(format="rgb24")
+
+
 def make_intrinsics_matrix(fx: float, fy: float, cx: float, cy: float) -> np.ndarray:
     return np.array(
         [[fx, 0.0, cx], [0.0, fy, cy], [0.0, 0.0, 1.0]],
@@ -155,7 +223,10 @@ def delta_shuffle_compress_lz4(depth_f16: np.ndarray) -> bytes | None:
 
 def delta_unshuffle_decompress_lz4(compressed: bytes, word_count: int) -> np.ndarray:
     raw_len = word_count * 2
-    shuffled = lz4.block.decompress(compressed, uncompressed_size=raw_len)
+    try:
+        shuffled = lz4.block.decompress(compressed, uncompressed_size=raw_len)
+    except lz4.block.LZ4BlockError as exc:
+        raise ProtocolError(f"Corrupt LZ4 depth block: {exc}") from exc
     if len(shuffled) != raw_len:
         raise ProtocolError(f"Depth byte count mismatch: expected={raw_len}, got={len(shuffled)}")
     delta_u8 = np.frombuffer(shuffled, dtype=np.uint8).reshape(2, word_count).T.copy()
@@ -167,7 +238,9 @@ def encode_rgbd_frame(
     *,
     frame_id: int,
     timestamp_ns: int,
-    rgb_jpeg: bytes,
+    rgb_jpeg: bytes = b"",
+    rgb_hevc: bytes | None = None,
+    rgb_is_keyframe: bool = True,
     rgb_size_wh: tuple[int, int],
     depth_f16: np.ndarray,
     k_rgb: tuple[float, float, float, float],
@@ -182,6 +255,14 @@ def encode_rgbd_frame(
     rgb_w, rgb_h = rgb_size_wh
 
     flags = FrameFlags.DEPTH_SMOOTHED if depth_smoothed else FrameFlags.NONE
+    if rgb_hevc is not None:
+        rgb_payload = rgb_hevc
+        flags |= FrameFlags.RGB_HEVC
+        if rgb_is_keyframe:
+            flags |= FrameFlags.RGB_KEYFRAME
+    else:
+        rgb_payload = rgb_jpeg
+
     compressed = delta_shuffle_compress_lz4(depth_f16) if use_lz4 else None
     if compressed is not None:
         depth_payload = compressed
@@ -198,7 +279,7 @@ def encode_rgbd_frame(
         depth_h,
         *k_rgb,
         *k_depth,
-        len(rgb_jpeg),
+        len(rgb_payload),
         len(depth_payload),
     )
     envelope = ENVELOPE_STRUCT.pack(
@@ -207,9 +288,9 @@ def encode_rgbd_frame(
         MsgType.RGBD_FRAME,
         int(flags),
         FRAME_HEADER_STRUCT.size,
-        len(rgb_jpeg) + len(depth_payload),
+        len(rgb_payload) + len(depth_payload),
     )
-    return envelope + frame_header + rgb_jpeg + depth_payload
+    return envelope + frame_header + rgb_payload + depth_payload
 
 
 def decode_rgbd_frame(
@@ -217,7 +298,8 @@ def decode_rgbd_frame(
     buf: bytes | bytearray,
     header_offset: int = 0,
     payload_len: int | None = None,
-) -> RGBDFrame:
+    hevc_decoder: _HEVCDecoder | None = None,
+) -> RGBDFrame | None:
     (
         frame_id,
         timestamp_ns,
@@ -236,6 +318,11 @@ def decode_rgbd_frame(
         rgb_size,
         depth_size,
     ) = FRAME_HEADER_STRUCT.unpack_from(buf, header_offset)
+
+    if rgb_w == 0 or rgb_h == 0 or depth_w == 0 or depth_h == 0:
+        raise ProtocolError(
+            f"Invalid zero frame dimensions: rgb={(rgb_w, rgb_h)}, depth={(depth_w, depth_h)}"
+        )
 
     if payload_len is not None and (rgb_size + depth_size) != payload_len:
         raise ProtocolError(
@@ -262,8 +349,26 @@ def decode_rgbd_frame(
         depth_f16 = np.frombuffer(depth_bytes, dtype="<f2")
 
     depth = depth_f16.astype(np.float32).reshape((depth_h, depth_w))
-    with Image.open(io.BytesIO(rgb_bytes)) as img:
-        rgb = np.asarray(img.convert("RGB"), dtype=np.uint8)
+
+    if flags & FrameFlags.RGB_HEVC:
+        decoder = hevc_decoder if hevc_decoder is not None else _HEVCDecoder()
+        decoded_rgb = decoder.decode(
+            rgb_bytes,
+            rgb_w,
+            rgb_h,
+            is_keyframe=bool(flags & FrameFlags.RGB_KEYFRAME),
+        )
+        if decoded_rgb is None:
+            return None
+        rgb = decoded_rgb
+        saved_jpeg: bytes | None = None
+    else:
+        try:
+            with Image.open(io.BytesIO(rgb_bytes)) as img:
+                rgb = np.asarray(img.convert("RGB"), dtype=np.uint8)
+        except OSError as exc:
+            raise ProtocolError(f"Corrupt JPEG RGB payload: {exc}") from exc
+        saved_jpeg = rgb_bytes
 
     if rgb.shape[0] != rgb_h or rgb.shape[1] != rgb_w:
         raise ProtocolError(
@@ -278,7 +383,7 @@ def decode_rgbd_frame(
         K_rgb=make_intrinsics_matrix(fx_r, fy_r, cx_r, cy_r),
         K_depth=make_intrinsics_matrix(fx_d, fy_d, cx_d, cy_d),
         depth_smoothed=bool(flags & FrameFlags.DEPTH_SMOOTHED),
-        rgb_jpeg=rgb_bytes,
+        rgb_jpeg=saved_jpeg,
     )
 
 
@@ -286,10 +391,12 @@ class StreamUnpacker:
     """Zero-quadratic-copy incremental stream parser for ILDR v2 packets."""
 
     _COMPACT_THRESHOLD = 65536
+    _MAX_PACKET_SIZE = 32 * 1024 * 1024  # 32 MB sanity bound
 
     def __init__(self) -> None:
         self._buf = bytearray()
         self._pos = 0
+        self._hevc_decoder = _HEVCDecoder()
 
     def feed(self, chunk: bytes) -> list[SessionInfo | RGBDFrame]:
         if not chunk:
@@ -311,6 +418,8 @@ class StreamUnpacker:
                 raise ProtocolError(f"Unsupported protocol version: {version}")
 
             total_size = ENVELOPE_STRUCT.size + header_len + payload_len
+            if total_size > self._MAX_PACKET_SIZE:
+                raise ProtocolError(f"Packet exceeds maximum allowed size ({total_size} bytes)")
             if available < total_size:
                 break
 
@@ -318,11 +427,18 @@ class StreamUnpacker:
             p_start = h_start + header_len
             p_end = p_start + payload_len
 
-            msg_type = MsgType(raw_type)
+            try:
+                msg_type = MsgType(raw_type)
+            except ValueError as exc:
+                raise ProtocolError(f"Unknown message type: {raw_type:#x}") from exc
             flags = FrameFlags(raw_flags)
 
             if msg_type == MsgType.SESSION_INFO:
-                meta = json.loads(self._buf[h_start:p_start].decode("utf-8"))
+                self._hevc_decoder.reset()
+                try:
+                    meta = json.loads(self._buf[h_start:p_start].decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    raise ProtocolError(f"Corrupt SESSION_INFO JSON: {exc}") from exc
                 out.append(
                     SessionInfo(
                         device=str(meta.get("device", "unknown")),
@@ -333,7 +449,15 @@ class StreamUnpacker:
             elif msg_type == MsgType.RGBD_FRAME:
                 if header_len != FRAME_HEADER_STRUCT.size:
                     raise ProtocolError(f"Invalid RGBD header size: {header_len}")
-                out.append(decode_rgbd_frame(flags, self._buf, h_start, payload_len))
+                frame = decode_rgbd_frame(
+                    flags,
+                    self._buf,
+                    h_start,
+                    payload_len,
+                    hevc_decoder=self._hevc_decoder,
+                )
+                if frame is not None:
+                    out.append(frame)
 
             self._pos = p_end
 

@@ -11,6 +11,7 @@ final class CameraManager: ObservableObject, CaptureDataReceiver {
 
     @Published var isFilteringDepth: Bool {
         didSet {
+            guard isFilteringDepth != oldValue else { return }
             UserDefaults.standard.set(isFilteringDepth, forKey: Keys.filtering)
             controller.isFilteringEnabled = isFilteringDepth
             syncStreamConfig()
@@ -19,6 +20,7 @@ final class CameraManager: ObservableObject, CaptureDataReceiver {
 
     @Published var isStreamingEnabled: Bool {
         didSet {
+            guard isStreamingEnabled != oldValue else { return }
             UserDefaults.standard.set(isStreamingEnabled, forKey: Keys.streaming)
             syncStreamConfig()
         }
@@ -26,6 +28,7 @@ final class CameraManager: ObservableObject, CaptureDataReceiver {
 
     @Published var targetFPS: Int {
         didSet {
+            guard targetFPS != oldValue else { return }
             UserDefaults.standard.set(targetFPS, forKey: Keys.fps)
             syncStreamConfig()
         }
@@ -33,6 +36,7 @@ final class CameraManager: ObservableObject, CaptureDataReceiver {
 
     @Published var rgbResolution: RGBResolution {
         didSet {
+            guard rgbResolution != oldValue else { return }
             UserDefaults.standard.set(rgbResolution.rawValue, forKey: Keys.rgbWidth)
             syncStreamConfig()
         }
@@ -40,6 +44,7 @@ final class CameraManager: ObservableObject, CaptureDataReceiver {
 
     @Published var jpegQuality: Float {
         didSet {
+            guard abs(jpegQuality - oldValue) > 0.001 else { return }
             UserDefaults.standard.set(jpegQuality, forKey: Keys.jpegQuality)
             syncStreamConfig()
         }
@@ -85,16 +90,33 @@ final class CameraManager: ObservableObject, CaptureDataReceiver {
         )
     }
 
+    private let uiMailboxLock = NSLock()
+    private var pendingCapturedData: CameraCapturedData?
+    private var uiUpdateScheduled = false
+
     func onConfigurationError(_ message: String) {
         errorMessage = message
     }
 
     func onNewData(capturedData: CameraCapturedData) {
+        let shouldSchedule = uiMailboxLock.withLock { () -> Bool in
+            pendingCapturedData = capturedData
+            guard !uiUpdateScheduled else { return false }
+            uiUpdateScheduled = true
+            return true
+        }
+        guard shouldSchedule else { return }
+
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            self.capturedData.depth = capturedData.depth
-            self.capturedData.colorY = capturedData.colorY
-            self.capturedData.colorCbCr = capturedData.colorCbCr
+            let latest = self.uiMailboxLock.withLock { () -> CameraCapturedData? in
+                let item = self.pendingCapturedData
+                self.pendingCapturedData = nil
+                self.uiUpdateScheduled = false
+                return item
+            }
+            guard let latest else { return }
+            self.capturedData.replace(with: latest)
             if !self.dataAvailable {
                 self.dataAvailable = true
             }

@@ -53,28 +53,37 @@ enum TransportState: Equatable {
     }
 }
 
+final class StreamMetrics: ObservableObject {
+    @Published fileprivate(set) var sentFPS: Double = 0
+    @Published fileprivate(set) var throughputMBps: Double = 0
+}
+
 final class StreamTransport: ObservableObject {
     @Published var mode: ConnectionMode {
         didSet {
+            guard oldValue != mode else { return }
             UserDefaults.standard.set(mode.rawValue, forKey: Keys.mode)
-            if oldValue != mode {
-                applyCurrentMode()
-            }
+            applyCurrentMode()
         }
     }
     @Published var host: String {
-        didSet { UserDefaults.standard.set(host, forKey: Keys.host) }
+        didSet {
+            guard oldValue != host else { return }
+            UserDefaults.standard.set(host, forKey: Keys.host)
+        }
     }
     @Published var port: UInt16 {
-        didSet { UserDefaults.standard.set(Int(port), forKey: Keys.port) }
+        didSet {
+            guard oldValue != port else { return }
+            UserDefaults.standard.set(Int(port), forKey: Keys.port)
+        }
     }
     @Published private(set) var savedServers: [SavedServer] = []
 
     @Published private(set) var state: TransportState = .idle
     @Published private(set) var discoveredPeers: [DiscoveredPeer] = []
     @Published private(set) var localIPAddress: String?
-    @Published private(set) var sentFPS: Double = 0
-    @Published private(set) var throughputMBps: Double = 0
+    let metrics = StreamMetrics()
 
     private enum Keys {
         static let mode = "ilidar.connectionMode"
@@ -90,11 +99,15 @@ final class StreamTransport: ObservableObject {
     private let slotLock = NSLock()
     private var inFlightFrames = 0
     private var isSocketReady = false
+    private var connectionGeneration: UInt64 = 0
 
     private var listener: NWListener?
     private var browser: NWBrowser?
     private var activeConnection: NWConnection?
+    private var activeObserver: NSObjectProtocol?
     private let deviceName: String
+
+    var onPeerConnected: (() -> Void)?
 
     private var statsWindowStart: TimeInterval = CACurrentMediaTime()
     private var statsFramesSent: Int = 0
@@ -115,9 +128,20 @@ final class StreamTransport: ObservableObject {
 
         loadSavedServers()
         applyCurrentMode()
+
+        self.activeObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.handleDidBecomeActive()
+        }
     }
 
     deinit {
+        if let activeObserver {
+            NotificationCenter.default.removeObserver(activeObserver)
+        }
         stopAll()
     }
 
@@ -173,7 +197,36 @@ final class StreamTransport: ObservableObject {
         }
     }
 
-    // MARK: - Mode Management
+    // MARK: - Mode & Foreground Recovery
+
+    private func handleDidBecomeActive() {
+        localIPAddress = Self.currentWiFiAddress()
+        let currentMode = mode
+        let currentPort = port
+        transportQueue.async { [weak self] in
+            guard let self else { return }
+            switch currentMode {
+            case .listen:
+                guard !self.hasReadyConnection else { return }
+                let needsRestart: Bool = {
+                    guard let listener = self.listener else { return true }
+                    switch listener.state {
+                    case .ready:
+                        return false
+                    default:
+                        return true
+                    }
+                }()
+                if needsRestart {
+                    self.startListeningOnQueue(port: currentPort)
+                }
+            case .connect:
+                if !self.hasReadyConnection {
+                    self.startBrowsingOnQueue()
+                }
+            }
+        }
+    }
 
     func applyCurrentMode() {
         localIPAddress = Self.currentWiFiAddress()
@@ -191,40 +244,43 @@ final class StreamTransport: ObservableObject {
     func startListening() {
         let listenPort = port
         transportQueue.async { [weak self] in
-            guard let self else { return }
-            self.stopBrowsingOnQueue()
-            self.stopListeningOnQueue()
-            self.closeConnectionOnQueue()
+            self?.startListeningOnQueue(port: listenPort)
+        }
+    }
 
-            guard let nwPort = NWEndpoint.Port(rawValue: listenPort) else {
-                self.publishState(.failed("Invalid port"))
-                return
-            }
+    private func startListeningOnQueue(port listenPort: UInt16) {
+        stopBrowsingOnQueue()
+        stopListeningOnQueue()
+        closeConnectionOnQueue()
 
-            do {
-                let listener = try NWListener(using: Self.makeTCPParameters(), on: nwPort)
-                listener.service = NWListener.Service(name: self.deviceName, type: Self.bonjourServiceType)
-                listener.stateUpdateHandler = { [weak self] newState in
-                    guard let self else { return }
-                    switch newState {
-                    case .ready, .waiting:
-                        if !self.hasReadyConnection {
-                            self.publishState(.listening(port: listenPort))
-                        }
-                    case .failed(let error):
-                        self.publishState(.failed(error.localizedDescription))
-                    default:
-                        break
+        guard let nwPort = NWEndpoint.Port(rawValue: listenPort) else {
+            publishState(.failed("Invalid port"))
+            return
+        }
+
+        do {
+            let listener = try NWListener(using: Self.makeTCPParameters(), on: nwPort)
+            listener.service = NWListener.Service(name: deviceName, type: Self.bonjourServiceType)
+            listener.stateUpdateHandler = { [weak self] newState in
+                guard let self, self.listener === listener else { return }
+                switch newState {
+                case .ready, .waiting:
+                    if !self.hasReadyConnection {
+                        self.publishState(.listening(port: listenPort))
                     }
+                case .failed(let error):
+                    self.publishState(.failed(error.localizedDescription))
+                default:
+                    break
                 }
-                listener.newConnectionHandler = { [weak self] incoming in
-                    self?.acceptIncomingConnection(incoming)
-                }
-                self.listener = listener
-                listener.start(queue: self.transportQueue)
-            } catch {
-                self.publishState(.failed(error.localizedDescription))
             }
+            listener.newConnectionHandler = { [weak self] incoming in
+                self?.acceptIncomingConnection(incoming)
+            }
+            self.listener = listener
+            listener.start(queue: transportQueue)
+        } catch {
+            publishState(.failed(error.localizedDescription))
         }
     }
 
@@ -241,7 +297,6 @@ final class StreamTransport: ObservableObject {
             publishState(.failed("Invalid host or port"))
             return
         }
-        // Automatically remember connected host in history
         let existingName = savedServers.first(where: { $0.ip == targetHost && $0.port == targetPort })?.name ?? targetHost
         saveServer(name: existingName, ip: targetHost, port: targetPort)
 
@@ -285,55 +340,68 @@ final class StreamTransport: ObservableObject {
 
     private func startBrowsing() {
         transportQueue.async { [weak self] in
-            guard let self else { return }
-            self.stopBrowsingOnQueue()
-            let browser = NWBrowser(
-                for: .bonjour(type: Self.bonjourServiceType, domain: nil),
-                using: Self.makeTCPParameters()
-            )
-            browser.browseResultsChangedHandler = { [weak self] results, _ in
-                let peers: [DiscoveredPeer] = results.compactMap { result in
-                    guard case .service(let name, _, _, _) = result.endpoint else { return nil }
-                    return DiscoveredPeer(id: "\(name)-\(result.endpoint)", name: name, endpoint: result.endpoint)
-                }.sorted { $0.name < $1.name }
-                DispatchQueue.main.async {
-                    self?.discoveredPeers = peers
-                }
-            }
-            self.browser = browser
-            browser.start(queue: self.transportQueue)
+            self?.startBrowsingOnQueue()
         }
     }
 
-    // MARK: - Frame Backpressure & Transmission
-
-    func tryAcquireSendSlot() -> Bool {
-        slotLock.lock()
-        defer { slotLock.unlock() }
-        guard isSocketReady, inFlightFrames < maxInFlightFrames else { return false }
-        inFlightFrames += 1
-        return true
+    private func startBrowsingOnQueue() {
+        stopBrowsingOnQueue()
+        let browser = NWBrowser(
+            for: .bonjour(type: Self.bonjourServiceType, domain: nil),
+            using: Self.makeTCPParameters()
+        )
+        browser.browseResultsChangedHandler = { [weak self] results, _ in
+            let peers: [DiscoveredPeer] = results.compactMap { result in
+                guard case .service(let name, _, _, _) = result.endpoint else { return nil }
+                return DiscoveredPeer(id: "\(name)-\(result.endpoint)", name: name, endpoint: result.endpoint)
+            }.sorted { $0.name < $1.name }
+            DispatchQueue.main.async {
+                self?.discoveredPeers = peers
+            }
+        }
+        self.browser = browser
+        browser.start(queue: transportQueue)
     }
 
-    func releaseSendSlot() {
+    // MARK: - Generation-Safe Frame Backpressure & Transmission
+
+    func tryAcquireSendSlot() -> UInt64? {
         slotLock.lock()
-        inFlightFrames = max(0, inFlightFrames - 1)
+        defer { slotLock.unlock() }
+        guard isSocketReady, inFlightFrames < maxInFlightFrames else { return nil }
+        inFlightFrames += 1
+        return connectionGeneration
+    }
+
+    func isGenerationActive(_ generation: UInt64) -> Bool {
+        slotLock.lock()
+        defer { slotLock.unlock() }
+        return isSocketReady && connectionGeneration == generation
+    }
+
+    func releaseSendSlot(for generation: UInt64) {
+        slotLock.lock()
+        if connectionGeneration == generation {
+            inFlightFrames = max(0, inFlightFrames - 1)
+        }
         slotLock.unlock()
     }
 
-    func sendEncodedPacket(_ packet: Data) {
+    func sendEncodedPacket(_ packet: Data, for generation: UInt64) {
         transportQueue.async { [weak self] in
-            guard let self, let conn = self.activeConnection, self.hasReadyConnection else {
-                self?.releaseSendSlot()
+            guard let self,
+                  let conn = self.activeConnection,
+                  self.isGenerationActive(generation) else {
+                self?.releaseSendSlot(for: generation)
                 return
             }
             let byteCount = packet.count
             conn.send(content: packet, completion: .contentProcessed { [weak self] error in
                 guard let self else { return }
-                self.releaseSendSlot()
+                self.releaseSendSlot(for: generation)
                 if let error {
                     self.handleConnectionClosed(conn, reason: error.localizedDescription)
-                } else {
+                } else if self.isGenerationActive(generation) {
                     self.recordSentPacket(bytes: byteCount)
                 }
             })
@@ -348,12 +416,19 @@ final class StreamTransport: ObservableObject {
         return isSocketReady
     }
 
-    private func setSocketReady(_ ready: Bool) {
+    private func activateNewConnectionGeneration() {
         slotLock.lock()
-        isSocketReady = ready
-        if !ready {
-            inFlightFrames = 0
-        }
+        connectionGeneration &+= 1
+        inFlightFrames = 0
+        isSocketReady = true
+        slotLock.unlock()
+    }
+
+    private func deactivateConnectionGeneration() {
+        slotLock.lock()
+        connectionGeneration &+= 1
+        inFlightFrames = 0
+        isSocketReady = false
         slotLock.unlock()
     }
 
@@ -369,10 +444,11 @@ final class StreamTransport: ObservableObject {
             guard let self, self.activeConnection === connection else { return }
             switch newState {
             case .ready:
-                self.setSocketReady(true)
+                self.onPeerConnected?()
                 self.resetTelemetryOnQueue()
                 self.publishState(.connected(peer: peerLabel))
                 self.sendSessionHandshake(on: connection)
+                self.activateNewConnectionGeneration()
                 self.startReceiveLoop(on: connection, resumeListeningOnClose: resumeListeningOnClose)
             case .failed(let error):
                 self.handleConnectionClosed(
@@ -381,7 +457,7 @@ final class StreamTransport: ObservableObject {
                     resumeListening: resumeListeningOnClose
                 )
             case .cancelled:
-                self.setSocketReady(false)
+                self.deactivateConnectionGeneration()
             default:
                 break
             }
@@ -442,8 +518,8 @@ final class StreamTransport: ObservableObject {
         statsFramesSent = 0
         statsBytesSent = 0
         DispatchQueue.main.async { [weak self] in
-            self?.sentFPS = fps
-            self?.throughputMBps = mbps
+            self?.metrics.sentFPS = fps
+            self?.metrics.throughputMBps = mbps
         }
     }
 
@@ -452,13 +528,13 @@ final class StreamTransport: ObservableObject {
         statsFramesSent = 0
         statsBytesSent = 0
         DispatchQueue.main.async { [weak self] in
-            self?.sentFPS = 0
-            self?.throughputMBps = 0
+            self?.metrics.sentFPS = 0
+            self?.metrics.throughputMBps = 0
         }
     }
 
     private func closeConnectionOnQueue() {
-        setSocketReady(false)
+        deactivateConnectionGeneration()
         activeConnection?.stateUpdateHandler = nil
         activeConnection?.cancel()
         activeConnection = nil

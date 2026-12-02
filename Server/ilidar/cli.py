@@ -11,8 +11,9 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from .protocol import RGBDFrame
+from .protocol import ProtocolError, RGBDFrame
 from .stream import DEFAULT_PORT, LiDARStream, SessionRecorder, discover_devices, load_recording
+from .usbmux import USBMuxError, list_usb_devices
 
 
 def _colorize_depth_turbo(
@@ -58,34 +59,52 @@ class _LivePreview:
         self._plt = None
         self._fig = None
         self._im = None
+        self._window_opened = False
 
         try:
             import cv2  # type: ignore[import-not-found]
 
             self._cv2 = cv2
-            cv2.namedWindow(self.WINDOW_TITLE, cv2.WINDOW_NORMAL)
         except ImportError:
             import matplotlib.pyplot as plt
 
             self._plt = plt
-            plt.ion()
-            self._fig, ax = plt.subplots(figsize=(9, 6))
+
+    def _ensure_open(self) -> None:
+        if self._window_opened:
+            return
+        self._window_opened = True
+        if self._cv2 is not None:
+            self._cv2.namedWindow(self.WINDOW_TITLE, self._cv2.WINDOW_NORMAL)
+        elif self._plt is not None:
+            self._plt.ion()
+            self._fig, ax = self._plt.subplots(figsize=(9, 6))
             if self._fig.canvas.manager is not None:
                 self._fig.canvas.manager.set_window_title(self.WINDOW_TITLE)
             ax.axis("off")
             self._ax = ax
             self._fig.tight_layout(pad=0)
-            plt.show(block=False)
+            self._plt.show(block=False)
+
+    def _is_cv2_window_open(self) -> bool:
+        assert self._cv2 is not None
+        try:
+            vis = self._cv2.getWindowProperty(self.WINDOW_TITLE, self._cv2.WND_PROP_VISIBLE)
+            return bool(vis >= 1)
+        except self._cv2.error:
+            return False
 
     def render(self, frame: RGBDFrame, fps: float) -> bool:
+        self._ensure_open()
         canvas_rgb = _compose_preview_canvas(frame)
         dh, dw = frame.depth.shape
         center_d = float(frame.depth[dh // 2, dw // 2])
+        center_str = f"{center_d:.2f}m" if (np.isfinite(center_d) and center_d > 0) else "--"
 
         if self._cv2 is not None:
             cv2 = self._cv2
             bgr = cv2.cvtColor(canvas_rgb, cv2.COLOR_RGB2BGR)
-            hud = f"#{frame.frame_id}  {fps:.1f} FPS  Center: {center_d:.2f}m"
+            hud = f"#{frame.frame_id}  {fps:.1f} FPS  Center: {center_str}"
             cv2.putText(
                 bgr, hud, (16, 32), cv2.FONT_HERSHEY_SIMPLEX, 0.75, (0, 255, 128), 2, cv2.LINE_AA
             )
@@ -93,9 +112,7 @@ class _LivePreview:
             key = cv2.waitKey(1) & 0xFF
             if key in (27, ord("q"), ord("Q")):
                 return False
-            if cv2.getWindowProperty(self.WINDOW_TITLE, cv2.WND_PROP_VISIBLE) < 1:
-                return False
-            return True
+            return self._is_cv2_window_open()
 
         assert self._plt is not None and self._fig is not None
         if not self._plt.fignum_exists(self._fig.number):
@@ -109,13 +126,14 @@ class _LivePreview:
         return True
 
     def pump_idle(self) -> bool:
+        if not self._window_opened:
+            time.sleep(0.01)
+            return True
         if self._cv2 is not None:
             key = self._cv2.waitKey(5) & 0xFF
             if key in (27, ord("q"), ord("Q")):
                 return False
-            if self._cv2.getWindowProperty(self.WINDOW_TITLE, self._cv2.WND_PROP_VISIBLE) < 1:
-                return False
-            return True
+            return self._is_cv2_window_open()
         if self._plt is not None and self._fig is not None:
             if not self._plt.fignum_exists(self._fig.number):
                 return False
@@ -123,8 +141,14 @@ class _LivePreview:
         return True
 
     def close(self) -> None:
+        if not self._window_opened:
+            return
+        self._window_opened = False
         if self._cv2 is not None:
-            self._cv2.destroyAllWindows()
+            try:
+                self._cv2.destroyAllWindows()
+            except self._cv2.error:
+                pass
         elif self._plt is not None and self._fig is not None:
             self._plt.close(self._fig)
 
@@ -199,7 +223,7 @@ def _run_stream(
     viewer = _LivePreview()
     last_rendered_id = -1
     try:
-        while not stop_event.is_set():
+        while True:
             with lock:
                 frame_to_draw = latest_frame
                 fps_to_draw = latest_fps
@@ -208,6 +232,8 @@ def _run_stream(
                 if not viewer.render(frame_to_draw, fps_to_draw):
                     stop_event.set()
                     break
+            elif stop_event.is_set():
+                break
             else:
                 if not viewer.pump_idle():
                     stop_event.set()
@@ -239,6 +265,9 @@ def _print_connection_error(exc: BaseException, stream_obj: LiDARStream) -> int:
             "       to `Listen (USB / Auto)` or run `ilidar listen --preview` on Mac.",
             file=sys.stderr,
         )
+        return 1
+    if isinstance(exc, ProtocolError):
+        print(f"\n[!] Stream protocol error: {exc}", file=sys.stderr)
         return 1
     if isinstance(exc, (TimeoutError, OSError)):
         print(f"\n[!] Network error: {exc}", file=sys.stderr)
@@ -287,7 +316,7 @@ def _run_headless(
                     break
     except KeyboardInterrupt:
         print("\nStopped by user.")
-    except OSError as exc:
+    except (OSError, ProtocolError) as exc:
         return _print_connection_error(exc, stream_obj)
 
     if recorder is not None and record_dir is not None:
@@ -301,7 +330,12 @@ def main(argv: list[str] | None = None) -> int:
 
     p_connect = sub.add_parser("connect", help="Pull stream from iPhone (USB or Wi-Fi)")
     p_connect.add_argument("host", nargs="?", default=None, help="iPhone IP (omit for auto/USB)")
-    p_connect.add_argument("--usb", action="store_true", help="Connect via localhost iproxy tunnel")
+    p_connect.add_argument(
+        "--usb", action="store_true", help="Connect over USB via native usbmuxd (no iproxy needed)"
+    )
+    p_connect.add_argument(
+        "--serial", default=None, help="Optional iPhone UDID/serial prefix for USB selection"
+    )
     p_connect.add_argument("--port", type=int, default=DEFAULT_PORT)
     p_connect.add_argument("--timeout", type=float, default=5.0)
     p_connect.add_argument("--preview", action="store_true", help="Open live RGB-D preview window")
@@ -316,7 +350,7 @@ def main(argv: list[str] | None = None) -> int:
     p_listen.add_argument("--record", default=None, help="Directory to record .npz frames")
     p_listen.add_argument("--max-frames", type=int, default=None)
 
-    p_disc = sub.add_parser("discover", help="Scan LAN for iLiDAR devices via Bonjour")
+    p_disc = sub.add_parser("discover", help="Scan USB (usbmuxd) and LAN (Bonjour) for iPhones")
     p_disc.add_argument("--timeout", type=float, default=3.0)
 
     p_replay = sub.add_parser("replay", help="Inspect a recorded session directory")
@@ -325,12 +359,18 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.command == "discover":
-        devices = discover_devices(timeout=args.timeout)
-        if not devices:
-            print("No iLiDAR devices discovered on local network.")
+        try:
+            usb_devs = list_usb_devices(timeout=1.0)
+        except USBMuxError:
+            usb_devs = []
+        lan_devs = discover_devices(timeout=args.timeout)
+        if not usb_devs and not lan_devs:
+            print("No iLiDAR devices discovered over USB or local network.")
             return 1
-        for dev in devices:
-            print(f"{dev.name}\t{dev.host}:{dev.port}")
+        for udev in usb_devs:
+            print(f"[USB]\t{udev.serial or udev.device_id}\t(device_id={udev.device_id})")
+        for dev in lan_devs:
+            print(f"[Wi-Fi]\t{dev.name}\t{dev.host}:{dev.port}")
         return 0
 
     if args.command == "replay":
@@ -348,14 +388,16 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "connect":
         if args.usb:
-            s = LiDARStream.usb(port=args.port, timeout=args.timeout)
-            print(f"Connecting over USB (127.0.0.1:{args.port})...")
+            s = LiDARStream.usb(port=args.port, serial=args.serial, timeout=args.timeout)
+            print(f"Connecting over native USB (usbmuxd, port {args.port})...")
         elif args.host:
             s = LiDARStream(host=args.host, port=args.port, mode="connect", timeout=args.timeout)
             print(f"Connecting to {args.host}:{args.port}...")
         else:
-            s = LiDARStream(port=args.port, mode="auto", timeout=args.timeout)
-            print("Searching Bonjour LAN and USB (127.0.0.1)...")
+            s = LiDARStream(
+                port=args.port, mode="auto", serial=args.serial, timeout=args.timeout
+            )
+            print("Searching USB (usbmuxd), Bonjour Wi-Fi, and localhost...")
         return _run_stream(s, args.record, args.max_frames, args.preview)
 
     if args.command == "listen":

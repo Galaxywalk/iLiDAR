@@ -18,7 +18,7 @@ struct ContentView: View {
 
 private struct MainStreamView: View {
     @ObservedObject var manager: CameraManager
-    @ObservedObject var transport: StreamTransport
+    let transport: StreamTransport
 
     @State private var minDepth: Float = 0.1
     @State private var maxDepth: Float = 5.0
@@ -32,7 +32,11 @@ private struct MainStreamView: View {
                 ZStack(alignment: .top) {
                     viewportContent
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    statusHUD
+                    StatusHUDView(
+                        manager: manager,
+                        transport: transport,
+                        metrics: transport.metrics
+                    )
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -66,7 +70,7 @@ private struct MainStreamView: View {
                     .padding(.horizontal, 32)
             }
         } else if manager.dataAvailable {
-            DepthOverlay(manager: manager, maxDepth: $maxDepth, minDepth: $minDepth)
+            DepthOverlay(capturedData: manager.capturedData, maxDepth: $maxDepth, minDepth: $minDepth)
                 .aspectRatio(portraitAspectRatio(for: manager.capturedData.depth), contentMode: .fit)
                 .clipped()
         } else {
@@ -80,7 +84,53 @@ private struct MainStreamView: View {
         }
     }
 
-    private var statusHUD: some View {
+    private var bottomBar: some View {
+        HStack(spacing: 12) {
+            ControlPill(
+                icon: "waveform.path.ecg",
+                label: "Smooth",
+                active: manager.isFilteringDepth,
+                tint: .blue
+            ) {
+                manager.isFilteringDepth.toggle()
+            }
+
+            ControlPill(
+                icon: manager.isStreamingEnabled ? "dot.radiowaves.left.and.right" : "pause.circle",
+                label: manager.isStreamingEnabled ? "Stream ON" : "Paused",
+                active: manager.isStreamingEnabled,
+                tint: .green
+            ) {
+                manager.isStreamingEnabled.toggle()
+            }
+
+            ControlPill(
+                icon: "slider.horizontal.3",
+                label: "Config",
+                active: false,
+                tint: .white
+            ) {
+                transport.refreshNetworkInfo()
+                showingSettings = true
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .background(Color(.secondarySystemBackground).opacity(0.95))
+    }
+
+    private func portraitAspectRatio(for texture: MTLTexture?) -> CGFloat {
+        guard let texture, texture.width > 0 else { return 0.75 }
+        return CGFloat(texture.height) / CGFloat(texture.width)
+    }
+}
+
+private struct StatusHUDView: View {
+    @ObservedObject var manager: CameraManager
+    @ObservedObject var transport: StreamTransport
+    @ObservedObject var metrics: StreamMetrics
+
+    var body: some View {
         HStack(alignment: .top) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
@@ -98,8 +148,8 @@ private struct MainStreamView: View {
                 if transport.state.isConnected && manager.isStreamingEnabled {
                     Text(verbatim: String(
                         format: "%.1f FPS · %.2f MB/s · %@",
-                        transport.sentFPS,
-                        transport.throughputMBps,
+                        metrics.sentFPS,
+                        metrics.throughputMBps,
                         manager.rgbResolution.label
                     ))
                     .font(.caption2.monospaced())
@@ -148,46 +198,6 @@ private struct MainStreamView: View {
             return .red
         }
     }
-
-    private var bottomBar: some View {
-        HStack(spacing: 12) {
-            ControlPill(
-                icon: "waveform.path.ecg",
-                label: "Smooth",
-                active: manager.isFilteringDepth,
-                tint: .blue
-            ) {
-                manager.isFilteringDepth.toggle()
-            }
-
-            ControlPill(
-                icon: manager.isStreamingEnabled ? "dot.radiowaves.left.and.right" : "pause.circle",
-                label: manager.isStreamingEnabled ? "Stream ON" : "Paused",
-                active: manager.isStreamingEnabled,
-                tint: .green
-            ) {
-                manager.isStreamingEnabled.toggle()
-            }
-
-            ControlPill(
-                icon: "slider.horizontal.3",
-                label: "Config",
-                active: false,
-                tint: .white
-            ) {
-                transport.refreshNetworkInfo()
-                showingSettings = true
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .background(Color(.secondarySystemBackground).opacity(0.95))
-    }
-
-    private func portraitAspectRatio(for texture: MTLTexture?) -> CGFloat {
-        guard let texture, texture.width > 0 else { return 0.75 }
-        return CGFloat(texture.height) / CGFloat(texture.width)
-    }
 }
 
 private struct ControlPill: View {
@@ -226,6 +236,8 @@ private struct SettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var portText: String = ""
     @State private var showingAddServer: Bool = false
+    @State private var sliderFPS: Double = 15
+    @State private var sliderQuality: Double = 0.45
 
     var body: some View {
         NavigationStack {
@@ -249,6 +261,11 @@ private struct SettingsSheet: View {
             }
             .onAppear {
                 portText = String(transport.port)
+                sliderFPS = Double(manager.targetFPS)
+                sliderQuality = Double(manager.jpegQuality)
+            }
+            .onDisappear {
+                commitPort()
             }
             .sheet(isPresented: $showingAddServer) {
                 AddServerSheet(transport: transport)
@@ -286,7 +303,7 @@ private struct SettingsSheet: View {
                     HStack(spacing: 8) {
                         Image(systemName: "cable.connector")
                             .foregroundColor(.secondary)
-                        Text(verbatim: "USB: iproxy \(portStr) \(portStr) → ilidar connect --usb")
+                        Text(verbatim: "USB: ilidar connect --usb (plug & play)")
                             .font(.caption.monospaced())
                             .foregroundColor(.secondary)
                     }
@@ -386,14 +403,20 @@ private struct SettingsSheet: View {
                 HStack {
                     Text("Frame Rate")
                     Spacer()
-                    Text(verbatim: "\(String(manager.targetFPS)) FPS")
+                    Text(verbatim: "\(String(Int(sliderFPS.rounded()))) FPS")
                         .monospacedDigit()
                         .foregroundColor(.secondary)
                 }
                 Slider(
                     value: Binding(
-                        get: { Double(manager.targetFPS) },
-                        set: { manager.targetFPS = Int($0.rounded()) }
+                        get: { sliderFPS },
+                        set: { newVal in
+                            sliderFPS = newVal
+                            let fps = max(1, min(30, Int(newVal.rounded())))
+                            if manager.targetFPS != fps {
+                                manager.targetFPS = fps
+                            }
+                        }
                     ),
                     in: 1...30,
                     step: 1
@@ -402,13 +425,26 @@ private struct SettingsSheet: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Text("RGB JPEG Quality")
+                    Text("RGB Video Quality")
                     Spacer()
-                    Text(verbatim: String(format: "%.2f", manager.jpegQuality))
+                    Text(verbatim: String(format: "%.2f", sliderQuality))
                         .monospacedDigit()
                         .foregroundColor(.secondary)
                 }
-                Slider(value: $manager.jpegQuality, in: 0.2...0.9, step: 0.05)
+                Slider(
+                    value: Binding(
+                        get: { sliderQuality },
+                        set: { newVal in
+                            sliderQuality = newVal
+                            let stepped = (Float(newVal) * 20.0).rounded() / 20.0
+                            if abs(manager.jpegQuality - stepped) > 0.001 {
+                                manager.jpegQuality = stepped
+                            }
+                        }
+                    ),
+                    in: 0.2...0.9,
+                    step: 0.05
+                )
             }
 
             Toggle("Temporal-Spatial Depth Smoothing", isOn: $manager.isFilteringDepth)
