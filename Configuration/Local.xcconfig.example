@@ -1,0 +1,6 @@
+// ABOUTME: Template for per-developer signing settings.
+// ABOUTME: Copy to Local.xcconfig (gitignored) and set your own team ID.
+
+// Your 10-character Apple Developer Team ID. The bundle identifier is derived
+// from it, so each developer gets a unique one.
+DEVELOPMENT_TEAM = YOUR_TEAM_ID

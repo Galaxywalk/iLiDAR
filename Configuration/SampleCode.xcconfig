@@ -11,3 +11,8 @@
 // approach in your own projects—it's only useful for sample code projects because
 // they are frequently downloaded and don't have a development team set.
 SAMPLE_CODE_DISAMBIGUATOR=${DEVELOPMENT_TEAM}
+
+// Per-developer settings such as DEVELOPMENT_TEAM. The file is gitignored and
+// optional, so builds that don't sign (CI, Simulator) work without it.
+// To create it, copy Local.xcconfig.example to Local.xcconfig.
+#include? "Local.xcconfig"

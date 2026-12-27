@@ -22,7 +22,7 @@
 
 ### 1. Build & Launch the iOS App (Xcode 15+ / iOS 16+)
 1. Open `iLiDAR.xcodeproj` in Xcode on macOS (no CocoaPods required).
-2. Select your Apple Development team under **Signing & Capabilities**.
+2. To run on a device, set your Apple Development team (not needed for the Simulator). Run `cp Configuration/Local.xcconfig.example Configuration/Local.xcconfig`, then set `DEVELOPMENT_TEAM` in the new file to your 10-character Team ID. The file is gitignored. Don't pick a team under **Signing & Capabilities**: Xcode would write it into the shared project file and override yours.
 3. Run on a [LiDAR-equipped iPhone Pro / iPad Pro](https://support.apple.com/en-us/102468#:~:text=Use%20the%20Measure%20app%20with%20a%20Pro%20device) (iPhone 12 Pro or newer)—or on the **iOS Simulator** for synthetic testing—and allow **Camera** and **Local Network** access.
 4. Keep the app in the foreground; by default it starts in **`LISTEN <IP>:5678`** mode with **`Stream ON`**.
 

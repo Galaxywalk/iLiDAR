@@ -3,6 +3,7 @@
 DerivedData/
 build/
 xcuserdata/
+Configuration/Local.xcconfig
 **/*.xcodeproj/project.xcworkspace/*
 !**/*.xcodeproj/project.xcworkspace/xcshareddata
 **/*.xcodeproj/project.xcworkspace/xcshareddata/*
